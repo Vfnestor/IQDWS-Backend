@@ -8,7 +8,12 @@ const Permission = require('./permission.model');
 const Organization = require('../organization/organization.model');
 const Site = require('../organization/site.model');
 const { Session } = require('../../models/identity.models');
-const { hasActiveEquivalentAssignment } = require('./role-assignment');
+const {
+  assertCanManageOrganization,
+  assertCanManageSite,
+  assertCanGrantRole,
+  assertCanDisableLastSystemAdmin
+} = require('./scope-guard');
 
 const BUILTIN = {
   org_admin: {
@@ -19,6 +24,12 @@ const BUILTIN = {
   auditor: { name: 'Auditor', scopeTypes: ['organization', 'site'], permissions: ['users:read', 'organizations:read', 'sites:read'] },
   standard_user: { name: 'Standard User', scopeTypes: ['site'], permissions: ['organizations:read', 'sites:read'] }
 };
+
+const adminLifecycleLockSchema = new mongoose.Schema({
+  _id: { type: String, required: true },
+  sequence: { type: Number, default: 0 }
+}, { versionKey: false, collection: 'system_invariant_locks' });
+const AdminLifecycleLock = mongoose.models.AdminLifecycleLock || mongoose.model('AdminLifecycleLock', adminLifecycleLockSchema);
 
 async function ensureBuiltInAccessControl() {
   const allCodes = [...new Set(Object.values(BUILTIN).flatMap(item => item.permissions))];
@@ -45,15 +56,6 @@ async function ensureBuiltInAccessControl() {
   }
 }
 
-function assertActorCanManageOrganization(actor, organizationId) {
-  if (actor.role === 'system_admin') return;
-  const allowed = (actor.roleAssignments || []).some(a =>
-    a.status === 'active' && (a.scopeType === 'global' ||
-      (a.scopeType === 'organization' && String(a.organizationId) === String(organizationId)))
-  );
-  if (!allowed) throw Object.assign(new Error('SCOPE_FORBIDDEN'), { status: 403, code: 'SCOPE_FORBIDDEN' });
-}
-
 async function createUser(input, actor) {
   const email = String(input.email || '').trim().toLowerCase();
   const password = String(input.password || '');
@@ -64,7 +66,6 @@ async function createUser(input, actor) {
   if (!input.organizationId || !mongoose.isValidObjectId(input.organizationId))
     throw Object.assign(new Error('ORGANIZATION_REQUIRED'), { status: 400, code: 'ORGANIZATION_REQUIRED' });
 
-  assertActorCanManageOrganization(actor, input.organizationId);
   const organization = await Organization.findOne({ _id: input.organizationId, status: 'active' });
   if (!organization) throw Object.assign(new Error('ORGANIZATION_NOT_FOUND'), { status: 404, code: 'ORGANIZATION_NOT_FOUND' });
 
@@ -75,6 +76,9 @@ async function createUser(input, actor) {
   const sites = await Site.find({ _id: { $in: requestedSites }, organizationId: organization._id, status: 'active' }).select('_id');
   if (sites.length !== requestedSites.length)
     throw Object.assign(new Error('SITE_SCOPE_INVALID'), { status: 400, code: 'SITE_SCOPE_INVALID' });
+
+  // A site-scoped manager may create users only inside every site explicitly granted to them.
+  for (const site of sites) assertCanManageSite(actor, organization._id, site._id);
 
   const defaultRole = await Role.findOne({ code: 'standard_user', status: 'active' });
   if (!defaultRole) throw Object.assign(new Error('DEFAULT_ROLE_NOT_INITIALIZED'), { status: 503, code: 'DEFAULT_ROLE_NOT_INITIALIZED' });
@@ -102,14 +106,15 @@ async function listUsers(actor, filters = {}) {
     const orgId = filters.organizationId || actor.organizationId;
     if (!orgId) throw Object.assign(new Error('SCOPE_REQUIRED'), { status: 403, code: 'SCOPE_REQUIRED' });
     if (filters.siteId) {
-      const allowed = (actor.roleAssignments || []).some(a => a.status === 'active' &&
+      const permitted = (actor.roleAssignments || []).some(a => a.status === 'active' &&
         ((a.scopeType === 'organization' && String(a.organizationId) === String(orgId)) ||
-         (a.scopeType === 'site' && String(a.organizationId) === String(orgId) && String(a.siteId) === String(filters.siteId))));
-      if (!allowed) throw Object.assign(new Error('SCOPE_FORBIDDEN'), { status: 403, code: 'SCOPE_FORBIDDEN' });
+         (a.scopeType === 'site' && String(a.organizationId) === String(orgId) && String(a.siteId) === String(filters.siteId)) ||
+         a.scopeType === 'global'));
+      if (!permitted) throw Object.assign(new Error('SCOPE_FORBIDDEN'), { status: 403, code: 'SCOPE_FORBIDDEN' });
       query.organizationId = orgId;
       query.siteIds = filters.siteId;
     } else {
-      assertActorCanManageOrganization(actor, orgId);
+      assertCanManageOrganization(actor, orgId);
       query.organizationId = orgId;
     }
   } else {
@@ -125,16 +130,58 @@ async function setUserStatus(userId, status, actor) {
     throw Object.assign(new Error('INVALID_USER_UPDATE'), { status: 400, code: 'INVALID_USER_UPDATE' });
   const target = await User.findById(userId);
   if (!target) throw Object.assign(new Error('USER_NOT_FOUND'), { status: 404, code: 'USER_NOT_FOUND' });
-  if (actor.role !== 'system_admin') assertActorCanManageOrganization(actor, target.organizationId);
+  if (actor.role !== 'system_admin') {
+    assertCanManageOrganization(actor, target.organizationId);
+    if (target.role === 'system_admin')
+      throw Object.assign(new Error('SYSTEM_ADMIN_MANAGEMENT_FORBIDDEN'), { status: 403, code: 'SYSTEM_ADMIN_MANAGEMENT_FORBIDDEN' });
+  }
   if (String(actor._id) === String(target._id) && status === 'disabled')
     throw Object.assign(new Error('SELF_DISABLE_FORBIDDEN'), { status: 409, code: 'SELF_DISABLE_FORBIDDEN' });
+  if (target.status === status) return target;
 
-  if (target.status !== status) {
-    target.status = status;
-    await target.save();
-    if (status === 'disabled') {
-      await Session.updateMany({ userId: target._id, revokedAt: null }, { $set: { revokedAt: new Date() } });
+  if (target.role === 'system_admin' && target.status === 'active' && status === 'disabled') {
+    // Create and seed the serialization document before opening the transaction.
+    await AdminLifecycleLock.createCollection().catch(error => {
+      if (error?.code !== 48 && error?.codeName !== 'NamespaceExists') throw error;
+    });
+    await AdminLifecycleLock.updateOne(
+      { _id: 'system-admin-lifecycle' },
+      { $setOnInsert: { sequence: 0 } },
+      { upsert: true }
+    ).catch(error => {
+      // A concurrent first-time upsert may win the unique _id race; the lock row then exists.
+      if (error?.code !== 11000) throw error;
+    });
+    const session = await mongoose.startSession();
+    try {
+      await session.withTransaction(async () => {
+        // Serialize all system-admin lifecycle changes to prevent concurrent last-admin lockout.
+        await AdminLifecycleLock.findOneAndUpdate(
+          { _id: 'system-admin-lifecycle' },
+          { $inc: { sequence: 1 } },
+          { upsert: true, new: true, session, setDefaultsOnInsert: true }
+        );
+        const activeAdminCount = await User.countDocuments({ role: 'system_admin', status: 'active' }).session(session);
+        assertCanDisableLastSystemAdmin(target, activeAdminCount);
+        const update = await User.updateOne(
+          { _id: target._id, role: 'system_admin', status: 'active' },
+          { $set: { status: 'disabled' } },
+          { session }
+        );
+        if (update.modifiedCount !== 1)
+          throw Object.assign(new Error('USER_STATUS_CONFLICT'), { status: 409, code: 'USER_STATUS_CONFLICT' });
+        await Session.updateMany({ userId: target._id, revokedAt: null }, { $set: { revokedAt: new Date() } }, { session });
+      });
+    } finally {
+      await session.endSession();
     }
+    return User.findById(target._id);
+  }
+
+  target.status = status;
+  await target.save();
+  if (status === 'disabled') {
+    await Session.updateMany({ userId: target._id, revokedAt: null }, { $set: { revokedAt: new Date() } });
   }
   return target;
 }
@@ -145,44 +192,39 @@ async function assignRole(userId, input, actor) {
   const target = await User.findById(userId);
   const role = await Role.findOne({ _id: input.roleId, status: 'active' });
   if (!target || !role) throw Object.assign(new Error('USER_OR_ROLE_NOT_FOUND'), { status: 404, code: 'USER_OR_ROLE_NOT_FOUND' });
-  if (actor.role !== 'system_admin' && (String(actor._id) === String(target._id) || role.code === 'org_admin'))
-    throw Object.assign(new Error('ROLE_ESCALATION_FORBIDDEN'), { status: 403, code: 'ROLE_ESCALATION_FORBIDDEN' });
-  if (role.code === 'system_admin' || input.scopeType === 'global') {
-    if (actor.role !== 'system_admin') throw Object.assign(new Error('GLOBAL_ROLE_FORBIDDEN'), { status: 403, code: 'GLOBAL_ROLE_FORBIDDEN' });
-  } else if (actor.role !== 'system_admin') {
-    assertActorCanManageOrganization(actor, target.organizationId);
-    if (String(target.organizationId) !== String(input.organizationId))
-      throw Object.assign(new Error('ROLE_SCOPE_MISMATCH'), { status: 403, code: 'ROLE_SCOPE_MISMATCH' });
-  }
-  if (!role.scopeTypes.includes(input.scopeType))
+
+  const scopeType = input.scopeType;
+  if (!['global', 'organization', 'site'].includes(scopeType) || !role.scopeTypes.includes(scopeType))
     throw Object.assign(new Error('ROLE_SCOPE_UNSUPPORTED'), { status: 400, code: 'ROLE_SCOPE_UNSUPPORTED' });
+  assertCanGrantRole(actor, target, role, scopeType, input.organizationId);
 
   const candidate = {
-    roleId: role._id, scopeType: input.scopeType,
-    organizationId: input.scopeType === 'global' ? null : target.organizationId,
-    siteId: input.scopeType === 'site' ? input.siteId : null
+    roleId: role._id,
+    scopeType,
+    organizationId: scopeType === 'global' ? null : target.organizationId,
+    siteId: scopeType === 'site' ? input.siteId : null
   };
-  if (input.scopeType === 'site') {
+  if (scopeType === 'global') {
+    if (actor.role !== 'system_admin') throw Object.assign(new Error('GLOBAL_ROLE_FORBIDDEN'), { status: 403, code: 'GLOBAL_ROLE_FORBIDDEN' });
+  } else if (scopeType === 'organization') {
+    // Organization-scope permission is enforced by assertCanGrantRole above.
+  } else {
+    if (!mongoose.isValidObjectId(input.siteId))
+      throw Object.assign(new Error('SITE_SCOPE_INVALID'), { status: 400, code: 'SITE_SCOPE_INVALID' });
     const site = await Site.findOne({ _id: input.siteId, organizationId: target.organizationId, status: 'active' });
     if (!site || !target.siteIds.some(id => String(id) === String(site._id)))
       throw Object.assign(new Error('SITE_SCOPE_INVALID'), { status: 400, code: 'SITE_SCOPE_INVALID' });
+    if (actor.role !== 'system_admin') assertCanManageSite(actor, target.organizationId, site._id);
   }
-  // Atomic predicate prevents two concurrent requests from granting the same role/scope.
+
   const assignment = { ...candidate, grantedBy: actor._id, grantedAt: new Date(), status: 'active' };
-  const duplicatePredicate = {
-    roleId: candidate.roleId,
-    scopeType: candidate.scopeType,
-    organizationId: candidate.organizationId,
-    siteId: candidate.siteId,
-    status: 'active'
-  };
+  const duplicatePredicate = { ...candidate, status: 'active' };
   const result = await User.updateOne(
     { _id: target._id, roleAssignments: { $not: { $elemMatch: duplicatePredicate } } },
     { $push: { roleAssignments: assignment } }
   );
-  if (result.modifiedCount !== 1) {
+  if (result.modifiedCount !== 1)
     throw Object.assign(new Error('ROLE_ASSIGNMENT_ALREADY_EXISTS'), { status: 409, code: 'ROLE_ASSIGNMENT_ALREADY_EXISTS' });
-  }
   return User.findById(target._id);
 }
 
