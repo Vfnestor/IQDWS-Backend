@@ -56,7 +56,9 @@ async function login(emailInput, password, metadata = {}) {
     await bcrypt.compare(String(password || ''), await DUMMY_HASH_PROMISE);
     throw genericError;
   }
-  if (user.lockUntil && user.lockUntil > new Date()) throw genericError;
+  if (user.lockUntil && user.lockUntil > new Date()) {
+    throw Object.assign(new Error('ACCOUNT_TEMPORARILY_LOCKED'), { code: 'ACCOUNT_TEMPORARILY_LOCKED', status: 423 });
+  }
 
   const valid = await bcrypt.compare(String(password || ''), user.passwordHash);
   if (!valid) {
@@ -120,6 +122,29 @@ async function authenticateAccessToken(token) {
   return { user, session, claims };
 }
 
+async function changePassword(userId, currentPassword, newPassword, currentSessionId) {
+  if (typeof newPassword !== 'string' || newPassword.length < 12 || newPassword.length > 128)
+    throw Object.assign(new Error('PASSWORD_POLICY'), { status: 400, code: 'PASSWORD_POLICY' });
+  const user = await User.findById(userId).select('+passwordHash');
+  if (!user || user.status !== 'active')
+    throw Object.assign(new Error('ACCOUNT_UNAVAILABLE'), { status: 401, code: 'ACCOUNT_UNAVAILABLE' });
+  if (!await bcrypt.compare(String(currentPassword || ''), user.passwordHash))
+    throw Object.assign(new Error('CURRENT_PASSWORD_INVALID'), { status: 400, code: 'CURRENT_PASSWORD_INVALID' });
+  if (await bcrypt.compare(newPassword, user.passwordHash))
+    throw Object.assign(new Error('PASSWORD_MUST_BE_DIFFERENT'), { status: 400, code: 'PASSWORD_MUST_BE_DIFFERENT' });
+
+  user.passwordHash = await bcrypt.hash(newPassword, 12);
+  user.passwordChangeRequired = false;
+  user.failedLoginAttempts = 0;
+  user.lockUntil = null;
+  await user.save();
+  await Session.updateMany(
+    { userId: user._id, _id: { $ne: currentSessionId }, revokedAt: null },
+    { $set: { revokedAt: new Date() } }
+  );
+  return publicUser(user);
+}
+
 async function revokeSession(userId, sessionId) {
   await Session.updateOne({ _id: sessionId, userId, revokedAt: null }, { $set: { revokedAt: new Date() } });
 }
@@ -127,4 +152,4 @@ async function revokeAllSessions(userId) {
   await Session.updateMany({ userId, revokedAt: null }, { $set: { revokedAt: new Date() } });
 }
 
-module.exports = { login, refresh, authenticateAccessToken, revokeSession, revokeAllSessions, publicUser };
+module.exports = { login, refresh, authenticateAccessToken, changePassword, revokeSession, revokeAllSessions, publicUser };
