@@ -14,6 +14,13 @@ async function authenticate(request, response, next) {
   }
 }
 
+function requirePasswordChange(request, response, next) {
+  if (request.auth?.user?.passwordChangeRequired) {
+    return response.status(403).json({ error: { code: 'PASSWORD_CHANGE_REQUIRED', message: 'Change your password before continuing' } });
+  }
+  return next();
+}
+
 function authorize(resource, action, resolveContext = request => ({
   organizationId: request.params.organizationId || request.body?.organizationId || request.auth.user.organizationId,
   siteId: request.params.siteId || request.body?.siteId
@@ -30,4 +37,4 @@ function authorize(resource, action, resolveContext = request => ({
   };
 }
 
-module.exports = { authenticate, authorize };
+module.exports = { authenticate, authorize, requirePasswordChange };
