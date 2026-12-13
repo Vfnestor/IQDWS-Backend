@@ -22,8 +22,7 @@ router.post('/login', loginLimiter, async (request, response, next) => {
     if (typeof email !== 'string' || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || typeof password !== 'string' || password.length > 128) {
       return response.status(400).json({ error: { code: 'INVALID_INPUT', message: 'Email and password are required' } });
     }
-    const result = await auth.login(email, password, { userAgent: request.get('user-agent'), ipAddress: request.ip });
-    return response.status(200).json(result);
+    return response.status(200).json(await auth.login(email, password, { userAgent: request.get('user-agent'), ipAddress: request.ip }));
   } catch (error) { return next(error); }
 });
 
@@ -32,6 +31,14 @@ router.post('/refresh', refreshLimiter, async (request, response, next) => {
     const { refreshToken } = request.body || {};
     if (typeof refreshToken !== 'string' || refreshToken.length > 256) return response.status(400).json({ error: { code: 'INVALID_INPUT', message: 'Refresh token is required' } });
     return response.status(200).json(await auth.refresh(refreshToken));
+  } catch (error) { return next(error); }
+});
+
+router.post('/change-password', authenticate, async (request, response, next) => {
+  try {
+    const { currentPassword, newPassword } = request.body || {};
+    const user = await auth.changePassword(request.auth.user._id, currentPassword, newPassword, request.auth.session._id);
+    return response.json({ user });
   } catch (error) { return next(error); }
 });
 
