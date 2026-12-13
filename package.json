@@ -1,6 +1,6 @@
 {
   "name": "iqdws-backend",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "private": true,
   "description": "Shared API and domain services for IQDWS Desktop and Admin",
   "main": "src/server.js",
@@ -8,9 +8,9 @@
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
     "bootstrap:user": "node scripts/create-user.js",
-    "test": "node --test tests/**/*.test.js"
+    "test": "node --test"
   },
-  "engines": { "node": ">=24" },
+  "engines": { "node": ">=20" },
   "dependencies": {
     "bcryptjs": "^3.0.2",
     "cors": "^2.8.5",
