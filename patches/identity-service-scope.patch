@@ -1,0 +1,41 @@
+--- a/src/modules/identity/identity.service.js
++++ b/src/modules/identity/identity.service.js
+@@
+-const { hasActiveEquivalentAssignment } = require('./role-assignment');
++const { assertCanManageOrganization, assertCanManageSite } = require('./scope-guard');
+@@
+-function assertActorCanManageOrganization(actor, organizationId) {
+-  if (actor.role === 'system_admin') return;
+-  const allowed = (actor.roleAssignments || []).some(a =>
+-    a.status === 'active' && (a.scopeType === 'global' ||
+-      (a.scopeType === 'organization' && String(a.organizationId) === String(organizationId)))
+-  );
+-  if (!allowed) throw Object.assign(new Error('SCOPE_FORBIDDEN'), { status: 403, code: 'SCOPE_FORBIDDEN' });
+-}
++function assertActorCanManageOrganization(actor, organizationId) {
++  assertCanManageOrganization(actor, organizationId);
++}
+@@
+   const sites = await Site.find({ _id: { $in: requestedSites }, organizationId: organization._id, status: 'active' }).select('_id');
+   if (sites.length !== requestedSites.length)
+     throw Object.assign(new Error('SITE_SCOPE_INVALID'), { status: 400, code: 'SITE_SCOPE_INVALID' });
++
++  // Validate the actor's effective scope against every requested destination site.
++  for (const site of sites) {
++    assertCanManageSite(actor, organization._id, site._id);
++  }
+@@
+   if (role.code === 'system_admin' || input.scopeType === 'global') {
+     if (actor.role !== 'system_admin') throw Object.assign(new Error('GLOBAL_ROLE_FORBIDDEN'), { status: 403, code: 'GLOBAL_ROLE_FORBIDDEN' });
+   } else if (actor.role !== 'system_admin') {
+-    assertActorCanManageOrganization(actor, target.organizationId);
+-    if (String(target.organizationId) !== String(input.organizationId))
++    if (!input.organizationId || String(target.organizationId) !== String(input.organizationId))
+       throw Object.assign(new Error('ROLE_SCOPE_MISMATCH'), { status: 403, code: 'ROLE_SCOPE_MISMATCH' });
++    if (input.scopeType === 'organization') {
++      // Site-scoped managers cannot grant organization-wide access.
++      assertCanManageOrganization(actor, target.organizationId);
++    } else if (input.scopeType === 'site') {
++      assertCanManageSite(actor, target.organizationId, input.siteId);
++    }
+   }
