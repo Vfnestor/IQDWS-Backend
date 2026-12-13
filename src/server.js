@@ -6,6 +6,8 @@ const helmet = require('helmet');
 const cors = require('cors');
 const mongoose = require('mongoose');
 const authRoutes = require('./routes/auth.routes');
+const userRoutes = require('./routes/user.routes');
+const identityService = require('./modules/identity/identity.service');
 
 function loadConfig() {
   const port = Number(process.env.PORT || 3000);
@@ -30,9 +32,14 @@ app.use(cors({ origin(origin, callback) {
 app.use(express.json({ limit: '32kb', strict: true }));
 app.get('/api/v1/health', (_request, response) => {
   const ready = mongoose.connection.readyState === 1;
-  return response.status(ready ? 200 : 503).json({ status: ready ? 'ok' : 'degraded', service: 'iqdws-backend', apiVersion: 'v1', database: ready ? 'ready' : 'unavailable', timestamp: new Date().toISOString() });
+  return response.status(ready ? 200 : 503).json({
+    status: ready ? 'ok' : 'degraded', service: 'iqdws-backend',
+    apiVersion: 'v1', database: ready ? 'ready' : 'unavailable',
+    timestamp: new Date().toISOString()
+  });
 });
 app.use('/api/v1/auth', authRoutes);
+app.use('/api/v1', userRoutes);
 app.use((_request, response) => response.status(404).json({ error: { code: 'NOT_FOUND', message: 'Resource not found' } }));
 app.use((error, _request, response, _next) => {
   const status = Number.isInteger(error.status) && error.status >= 400 && error.status < 500 ? error.status : 500;
@@ -43,6 +50,7 @@ app.use((error, _request, response, _next) => {
 async function start() {
   const config = loadConfig();
   await mongoose.connect(process.env.MONGODB_URI, { serverSelectionTimeoutMS: 10000 });
+  await identityService.ensureBuiltInAccessControl();
   const server = app.listen(config.port, config.host, () => console.log(`IQDWS API listening on ${config.host}:${config.port}`));
   const shutdown = async () => {
     server.close(async () => { await mongoose.disconnect(); process.exit(0); });
