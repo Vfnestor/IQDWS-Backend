@@ -4,49 +4,51 @@ require('dotenv').config();
 const express = require('express');
 const helmet = require('helmet');
 const cors = require('cors');
+const mongoose = require('mongoose');
+const authRoutes = require('./routes/auth.routes');
+
+function loadConfig() {
+  const port = Number(process.env.PORT || 3000);
+  const host = process.env.HOST || (process.env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1');
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('PORT_INVALID');
+  if (!process.env.MONGODB_URI) throw new Error('MONGODB_URI_REQUIRED');
+  if (!process.env.JWT_SECRET || Buffer.byteLength(process.env.JWT_SECRET) < 32) throw new Error('JWT_SECRET_MUST_BE_AT_LEAST_32_BYTES');
+  const refreshDays = Number(process.env.REFRESH_TOKEN_TTL_DAYS || 30);
+  if (!Number.isInteger(refreshDays) || refreshDays < 1 || refreshDays > 90) throw new Error('REFRESH_TOKEN_TTL_DAYS_INVALID');
+  return { port, host };
+}
 
 const app = express();
-const port = Number(process.env.PORT || 3000);
-const host = process.env.HOST || (process.env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1');
-const allowedOrigins = (process.env.CORS_ORIGINS || '')
-  .split(',')
-  .map((origin) => origin.trim())
-  .filter(Boolean);
-
+const allowedOrigins = (process.env.CORS_ORIGINS || '').split(',').map(value => value.trim()).filter(Boolean);
 app.disable('x-powered-by');
+app.set('trust proxy', process.env.TRUST_PROXY === '1' ? 1 : false);
 app.use(helmet());
-app.use(cors({
-  origin(origin, callback) {
-    // Native clients do not send Origin. Browser clients must match the explicit allowlist.
-    if (!origin || allowedOrigins.includes(origin)) return callback(null, true);
-    const error = new Error('Origin is not allowed by CORS');
-    error.status = 403;
-    return callback(error);
-  }
-}));
-app.use(express.json({ limit: '1mb' }));
-
+app.use(cors({ origin(origin, callback) {
+  if (!origin || allowedOrigins.includes(origin)) return callback(null, true);
+  const error = new Error('Origin is not allowed by CORS'); error.status = 403; return callback(error);
+} }));
+app.use(express.json({ limit: '32kb', strict: true }));
 app.get('/api/v1/health', (_request, response) => {
-  response.status(200).json({
-    status: 'ok',
-    service: 'iqdws-backend',
-    apiVersion: 'v1',
-    timestamp: new Date().toISOString()
-  });
+  const ready = mongoose.connection.readyState === 1;
+  return response.status(ready ? 200 : 503).json({ status: ready ? 'ok' : 'degraded', service: 'iqdws-backend', apiVersion: 'v1', database: ready ? 'ready' : 'unavailable', timestamp: new Date().toISOString() });
 });
-
+app.use('/api/v1/auth', authRoutes);
+app.use((_request, response) => response.status(404).json({ error: { code: 'NOT_FOUND', message: 'Resource not found' } }));
 app.use((error, _request, response, _next) => {
-  const status = Number.isInteger(error.status) && error.status >= 400 && error.status < 500
-    ? error.status
-    : 500;
-  response.status(status).json({
-    error: {
-      code: status === 500 ? 'INTERNAL_ERROR' : 'REQUEST_ERROR',
-      message: status === 500 ? 'Internal server error' : error.message
-    }
-  });
+  const status = Number.isInteger(error.status) && error.status >= 400 && error.status < 500 ? error.status : 500;
+  const code = status === 500 ? 'INTERNAL_ERROR' : (error.code || 'REQUEST_ERROR');
+  response.status(status).json({ error: { code, message: status === 500 ? 'Internal server error' : (error.message || 'Request failed') } });
 });
 
-app.listen(port, host, () => {
-  console.log(`IQDWS API listening on ${host}:${port}`);
-});
+async function start() {
+  const config = loadConfig();
+  await mongoose.connect(process.env.MONGODB_URI, { serverSelectionTimeoutMS: 10000 });
+  const server = app.listen(config.port, config.host, () => console.log(`IQDWS API listening on ${config.host}:${config.port}`));
+  const shutdown = async () => {
+    server.close(async () => { await mongoose.disconnect(); process.exit(0); });
+  };
+  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', shutdown);
+}
+
+start().catch(error => { console.error('IQDWS API startup failed:', error.message); process.exit(1); });
