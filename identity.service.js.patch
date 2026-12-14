@@ -1,0 +1,35 @@
+--- a/src/modules/identity/identity.service.js
++++ b/src/modules/identity/identity.service.js
+@@
+-  target.status = status;
+-  await target.save();
+-  if (status === 'disabled') {
+-    await Session.updateMany({ userId: target._id, revokedAt: null }, { $set: { revokedAt: new Date() } });
+-  }
+-  return target;
++  // Account state and session revocation must commit atomically. Otherwise a process
++  // crash between save() and updateMany() leaves reusable sessions for a disabled user.
++  const session = await mongoose.startSession();
++  try {
++    await session.withTransaction(async () => {
++      const update = await User.updateOne(
++        { _id: target._id, status: target.status },
++        { $set: { status } },
++        { session }
++      );
++      if (update.modifiedCount !== 1)
++        throw Object.assign(new Error('USER_STATUS_CONFLICT'), { status: 409, code: 'USER_STATUS_CONFLICT' });
++
++      if (status === 'disabled') {
++        await Session.updateMany(
++          { userId: target._id, revokedAt: null },
++          { $set: { revokedAt: new Date() } },
++          { session }
++        );
++      }
++    });
++  } finally {
++    await session.endSession();
++  }
++  return User.findById(target._id);
+ }
