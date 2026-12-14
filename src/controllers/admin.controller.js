@@ -1,40 +1,9 @@
 'use strict';
-
 const adminService = require('../modules/administration/admin.service');
-
-async function configuration(_request, response, next) {
-  try { return response.json(await adminService.getConfiguration()); }
-  catch (error) { return next(error); }
-}
-
-async function updateSetting(request, response, next) {
-  try {
-    const setting = await adminService.updateSetting({
-      key: request.params.key, value: request.body?.value,
-      expectedVersion: request.body?.expectedVersion, actor: request.auth.user, request
-    });
-    return response.json({ setting });
-  } catch (error) { return next(error); }
-}
-
-async function updateTheme(request, response, next) {
-  try {
-    const theme = await adminService.updateTheme({ input: request.body || {}, actor: request.auth.user, request });
-    return response.json({ theme });
-  } catch (error) { return next(error); }
-}
-
-async function audit(request, response, next) {
-  try {
-    return response.json({ entries: await adminService.listAudit({
-      limit: request.query.limit, before: request.query.before
-    }) });
-  } catch (error) { return next(error); }
-}
-
-async function menu(_request, response, next) {
-  try { return response.json({ items: await adminService.getMenu() }); }
-  catch (error) { return next(error); }
-}
-
-module.exports = { configuration, updateSetting, updateTheme, audit, menu };
+async function configuration(_req, res, next) { try { return res.json(await adminService.getConfiguration()); } catch (e) { return next(e); } }
+async function updateSetting(req, res, next) { try { return res.json({ setting: await adminService.updateSetting({ key: req.params.key, value: req.body?.value, expectedVersion: req.body?.expectedVersion, actor: req.auth.user, request: req }) }); } catch (e) { return next(e); } }
+async function updateSettingsBatch(req, res, next) { try { return res.json({ settings: await adminService.updateSettingsBatch({ updates: req.body?.updates, actor: req.auth.user, request: req }) }); } catch (e) { return next(e); } }
+async function updateTheme(req, res, next) { try { return res.json({ theme: await adminService.updateTheme({ input: req.body || {}, actor: req.auth.user, request: req }) }); } catch (e) { return next(e); } }
+async function audit(req, res, next) { try { return res.json({ entries: await adminService.listAudit({ limit: req.query.limit, before: req.query.before }) }); } catch (e) { return next(e); } }
+async function menu(_req, res, next) { try { return res.json({ items: await adminService.getMenu() }); } catch (e) { return next(e); } }
+module.exports = { configuration, updateSetting, updateSettingsBatch, updateTheme, audit, menu };
