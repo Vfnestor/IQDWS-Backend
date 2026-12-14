@@ -8,7 +8,9 @@ const authRoutes = require('./routes/auth.routes');
 const userRoutes = require('./routes/user.routes');
 const adminRoutes = require('./routes/admin.routes');
 const dashboardRoutes = require('./routes/dashboard.routes');
+const defectRoutes = require('./routes/defect.routes');
 const identityService = require('./modules/identity/identity.service');
+const defectPermissionSeed = require('./modules/defects/defect-permissions.seed');
 function loadConfig() {
   const port = Number(process.env.PORT || 3000); const host = process.env.HOST || (process.env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1');
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('PORT_INVALID');
@@ -25,11 +27,14 @@ app.get('/api/v1/health', (_req, res) => { const ready = mongoose.connection.rea
 app.use('/api/v1/auth', authRoutes);
 app.use('/api/v1/admin', adminRoutes);
 app.use('/api/v1/dashboard', dashboardRoutes);
+app.use('/api/v1/defects', defectRoutes);
 app.use('/api/v1', userRoutes);
 app.use((_req, res) => res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Resource not found' } }));
 app.use((error, _req, res, _next) => { const status = Number.isInteger(error.status) && error.status >= 400 && error.status < 500 ? error.status : 500; const code = status === 500 ? 'INTERNAL_ERROR' : (error.code || 'REQUEST_ERROR'); res.status(status).json({ error: { code, message: status === 500 ? 'Internal server error' : (error.message || 'Request failed') } }); });
 async function start() {
-  const config = loadConfig(); await mongoose.connect(process.env.MONGODB_URI, { serverSelectionTimeoutMS: 10000 }); await identityService.ensureBuiltInAccessControl();
+  const config = loadConfig(); await mongoose.connect(process.env.MONGODB_URI, { serverSelectionTimeoutMS: 10000 });
+  await identityService.ensureBuiltInAccessControl();
+  await defectPermissionSeed.ensureDefectPermissions();
   const server = app.listen(config.port, config.host, () => console.log(`IQDWS API listening on ${config.host}:${config.port}`));
   const shutdown = async () => { server.close(async () => { await mongoose.disconnect(); process.exit(0); }); };
   process.once('SIGINT', shutdown); process.once('SIGTERM', shutdown);
