@@ -178,12 +178,35 @@ async function setUserStatus(userId, status, actor) {
     return User.findById(target._id);
   }
 
-  target.status = status;
-  await target.save();
-  if (status === 'disabled') {
-    await Session.updateMany({ userId: target._id, revokedAt: null }, { $set: { revokedAt: new Date() } });
+  // Persist the account state and revoke its sessions atomically.
+  const session = await mongoose.startSession();
+  try {
+    await session.withTransaction(async () => {
+      const update = await User.updateOne(
+        { _id: target._id, status: target.status },
+        { $set: { status } },
+        { session }
+      );
+      if (update.modifiedCount !== 1) {
+        throw Object.assign(new Error('USER_STATUS_CONFLICT'), {
+          status: 409,
+          code: 'USER_STATUS_CONFLICT'
+        });
+      }
+
+      if (status === 'disabled') {
+        await Session.updateMany(
+          { userId: target._id, revokedAt: null },
+          { $set: { revokedAt: new Date() } },
+          { session }
+        );
+      }
+    });
+  } finally {
+    await session.endSession();
   }
-  return target;
+
+  return User.findById(target._id);
 }
 
 async function assignRole(userId, input, actor) {
