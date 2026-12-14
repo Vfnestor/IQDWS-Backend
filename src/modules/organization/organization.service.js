@@ -3,6 +3,7 @@
 const mongoose = require('mongoose');
 const Organization = require('./organization.model');
 const Site = require('./site.model');
+const { assertCanManageOrganization } = require('../identity/scope-guard');
 
 async function createOrganization(input) {
   const code = String(input.code || '').trim().toUpperCase();
@@ -15,22 +16,36 @@ async function createOrganization(input) {
   return Organization.create({ code, name, tenantKey });
 }
 
-async function createSite(input) {
+/**
+ * Creating a Site is an organization-level operation. A site-scoped grant must
+ * never authorize creation of another Site, even if the caller supplies an
+ * arbitrary siteId in the request body to satisfy the route policy check.
+ */
+async function createSite(input, actor) {
   if (!mongoose.isValidObjectId(input.organizationId)) {
     throw Object.assign(new Error('ORGANIZATION_REQUIRED'), { status: 400, code: 'ORGANIZATION_REQUIRED' });
   }
   const organization = await Organization.findOne({ _id: input.organizationId, status: 'active' });
   if (!organization) throw Object.assign(new Error('ORGANIZATION_NOT_FOUND'), { status: 404, code: 'ORGANIZATION_NOT_FOUND' });
+
+  // Fail closed: only system/global or organization-scoped administrators may create Sites.
+  assertCanManageOrganization(actor, organization._id);
+
   if (input.parentSiteId) {
+    if (!mongoose.isValidObjectId(input.parentSiteId)) {
+      throw Object.assign(new Error('PARENT_SITE_SCOPE_INVALID'), { status: 400, code: 'PARENT_SITE_SCOPE_INVALID' });
+    }
     const parent = await Site.findOne({ _id: input.parentSiteId, organizationId: organization._id, status: 'active' });
     if (!parent) throw Object.assign(new Error('PARENT_SITE_SCOPE_INVALID'), { status: 400, code: 'PARENT_SITE_SCOPE_INVALID' });
   }
   const allowedTypes = ['plant', 'factory', 'line', 'workstation', 'office', 'warehouse'];
-  if (!allowedTypes.includes(input.type) || !String(input.code || '').trim() || !String(input.name || '').trim()) {
+  const code = String(input.code || '').trim();
+  const name = String(input.name || '').trim();
+  if (!allowedTypes.includes(input.type) || !code || code.length > 32 || !name || name.length > 160) {
     throw Object.assign(new Error('INVALID_SITE'), { status: 400, code: 'INVALID_SITE' });
   }
   return Site.create({
-    organizationId: organization._id, code: input.code, name: input.name,
+    organizationId: organization._id, code, name,
     type: input.type, parentSiteId: input.parentSiteId || null
   });
 }
