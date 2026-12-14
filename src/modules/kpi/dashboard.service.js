@@ -4,7 +4,6 @@ const { User, Session } = require('../../models/identity.models');
 const Organization = require('../organization/organization.model');
 const Site = require('../organization/site.model');
 const Role = require('../identity/role.model');
-const Permission = require('../identity/permission.model');
 const KpiDefinition = require('./kpi-definition.model');
 const KpiObservation = require('./observation.model');
 const AdminAudit = require('../administration/admin-audit.model');
@@ -16,13 +15,6 @@ function validateDateRange(from, to, now = new Date()) {
   const start = from ? new Date(from) : new Date(end.getTime() - 30 * 86400000);
   if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || start > end || end.getTime() - start.getTime() > MAX_RANGE_MS) throw fail('DASHBOARD_DATE_RANGE_INVALID');
   return { start, end };
-}
-async function ensureDashboardReadPermission() {
-  const permission = await Permission.findOneAndUpdate({ resource: 'dashboard', action: 'read' },
-    { $setOnInsert: { resource: 'dashboard', action: 'read', description: 'read dashboard metrics within assigned scope' } },
-    { upsert: true, new: true, setDefaultsOnInsert: true });
-  await Role.updateMany({ code: { $in: ['org_admin', 'quality_manager', 'auditor', 'standard_user'] } },
-    { $addToSet: { permissions: permission._id } });
 }
 function permittedAssignments(actor, roles) {
   const allowedRoleIds = new Set(roles.filter(role => role.status === 'active' && (role.permissions || []).some(permission => permission.resource === 'dashboard' && permission.action === 'read')).map(role => String(role._id)));
@@ -79,7 +71,6 @@ async function resolveScope(actor, filters) {
 async function getOverview({ actor, from, to, organizationId, siteId } = {}) {
   const { start, end } = validateDateRange(from, to);
   if (actor?.role !== 'system_admin') {
-    await ensureDashboardReadPermission();
     const activeAssignments = (actor?.roleAssignments || []).filter(a => a.status === 'active');
     const roleIds = [...new Set(activeAssignments.map(a => String(a.roleId?._id || a.roleId)).filter(Boolean))];
     const rolesForActor = roleIds.length ? await Role.find({ _id: { $in: roleIds }, status: 'active' }).populate('permissions', 'resource action').lean() : [];
@@ -123,4 +114,4 @@ async function getOverview({ actor, from, to, organizationId, siteId } = {}) {
     observations: observations.map(o => ({ id: String(o._id), code: o.definitionId?.code || 'unknown', name: o.definitionId?.name || 'KPI', value: o.value, unit: o.definitionId?.unit || '', baseline: o.baseline, target: o.target, periodStart: o.periodStart, periodEnd: o.periodEnd, scopeType: o.scopeType, organizationId: o.organizationId ? String(o.organizationId) : null, siteId: o.siteId ? String(o.siteId) : null, sourceRef: o.sourceRef, calculationVersion: o.calculationVersion })),
     recentAudit: recentAudit.map(a => ({ id: String(a._id), actor: a.actorId?.email || 'unknown', action: a.action, resource: a.resource, resourceId: a.resourceId, createdAt: a.createdAt })) };
 }
-module.exports = { getOverview, resolveScope, validateDateRange, permittedAssignments, ensureDashboardReadPermission, MAX_RANGE_MS };
+module.exports = { getOverview, resolveScope, validateDateRange, permittedAssignments, MAX_RANGE_MS };
