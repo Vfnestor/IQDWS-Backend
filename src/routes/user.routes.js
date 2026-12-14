@@ -20,8 +20,12 @@ router.post('/organizations', authorize('organizations', 'create'), async (reque
   catch (error) { return next(error); }
 });
 router.post('/sites', authorize('sites', 'create'), async (request, response, next) => {
-  try { return response.status(201).json({ site: await organizationService.createSite(request.body || {}) }); }
-  catch (error) { return next(error); }
+  try {
+    // Pass the authenticated principal into the domain service; authorization is
+    // repeated there against the destination organization (not body.siteId).
+    const site = await organizationService.createSite(request.body || {}, request.auth.user);
+    return response.status(201).json({ site });
+  } catch (error) { return next(error); }
 });
 router.get('/organizations/:organizationId/sites', authorize('sites', 'read'), async (request, response, next) => {
   try { return response.json({ sites: await organizationService.listSites(request.params.organizationId) }); }
