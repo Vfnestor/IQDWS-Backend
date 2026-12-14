@@ -18,10 +18,10 @@ const {
 const BUILTIN = {
   org_admin: {
     name: 'Organization Administrator', scopeTypes: ['organization', 'site'],
-    permissions: ['users:read', 'users:create', 'users:update', 'users:disable', 'users:enable', 'users:assign_role', 'organizations:read', 'sites:read', 'sites:create']
+    permissions: ['users:read', 'users:create', 'users:update', 'users:disable', 'users:enable', 'users:assign_role', 'organizations:read', 'sites:read', 'sites:create', 'dashboard:read']
   },
-  quality_manager: { name: 'Quality Manager', scopeTypes: ['organization', 'site'], permissions: ['users:read', 'organizations:read', 'sites:read'] },
-  auditor: { name: 'Auditor', scopeTypes: ['organization', 'site'], permissions: ['users:read', 'organizations:read', 'sites:read'] },
+  quality_manager: { name: 'Quality Manager', scopeTypes: ['organization', 'site'], permissions: ['users:read', 'organizations:read', 'sites:read', 'dashboard:read'] },
+  auditor: { name: 'Auditor', scopeTypes: ['organization', 'site'], permissions: ['users:read', 'organizations:read', 'sites:read', 'dashboard:read'] },
   standard_user: { name: 'Standard User', scopeTypes: ['site'], permissions: ['organizations:read', 'sites:read'] }
 };
 
@@ -32,7 +32,7 @@ const adminLifecycleLockSchema = new mongoose.Schema({
 const AdminLifecycleLock = mongoose.models.AdminLifecycleLock || mongoose.model('AdminLifecycleLock', adminLifecycleLockSchema);
 
 async function ensureBuiltInAccessControl() {
-  const allCodes = [...new Set(Object.values(BUILTIN).flatMap(item => item.permissions))];
+  const allCodes = [...new Set(Object.values(BUILTIN).flatMap(item => item.permissions).concat('dashboard:read'))];
   const permissionIds = new Map();
   for (const code of allCodes) {
     const [resource, action] = code.split(':');
@@ -44,16 +44,25 @@ async function ensureBuiltInAccessControl() {
     permissionIds.set(code, permission._id);
   }
   for (const [code, definition] of Object.entries(BUILTIN)) {
+    const permissions = definition.permissions.map(item => permissionIds.get(item));
     await Role.findOneAndUpdate(
       { code },
-      { $setOnInsert: {
-        code, name: definition.name, scopeTypes: definition.scopeTypes,
-        permissions: definition.permissions.map(item => permissionIds.get(item)),
-        isSystem: true, version: 1, status: 'active'
-      } },
+      {
+        $setOnInsert: {
+          code, name: definition.name, scopeTypes: definition.scopeTypes,
+          isSystem: true, version: 1, status: 'active'
+        },
+        $addToSet: { permissions: { $each: permissions } }
+      },
       { upsert: true, new: true, setDefaultsOnInsert: true }
     );
   }
+  // Explicitly remove the dashboard permission from existing standard_user roles.
+  // This is a startup migration, not a per-request mutation.
+  await Role.updateOne(
+    { code: 'standard_user' },
+    { $pull: { permissions: permissionIds.get('dashboard:read') } }
+  );
 }
 
 async function createUser(input, actor) {
@@ -77,7 +86,6 @@ async function createUser(input, actor) {
   if (sites.length !== requestedSites.length)
     throw Object.assign(new Error('SITE_SCOPE_INVALID'), { status: 400, code: 'SITE_SCOPE_INVALID' });
 
-  // A site-scoped manager may create users only inside every site explicitly granted to them.
   for (const site of sites) assertCanManageSite(actor, organization._id, site._id);
 
   const defaultRole = await Role.findOne({ code: 'standard_user', status: 'active' });
@@ -140,7 +148,6 @@ async function setUserStatus(userId, status, actor) {
   if (target.status === status) return target;
 
   if (target.role === 'system_admin' && target.status === 'active' && status === 'disabled') {
-    // Create and seed the serialization document before opening the transaction.
     await AdminLifecycleLock.createCollection().catch(error => {
       if (error?.code !== 48 && error?.codeName !== 'NamespaceExists') throw error;
     });
@@ -148,14 +155,10 @@ async function setUserStatus(userId, status, actor) {
       { _id: 'system-admin-lifecycle' },
       { $setOnInsert: { sequence: 0 } },
       { upsert: true }
-    ).catch(error => {
-      // A concurrent first-time upsert may win the unique _id race; the lock row then exists.
-      if (error?.code !== 11000) throw error;
-    });
+    ).catch(error => { if (error?.code !== 11000) throw error; });
     const session = await mongoose.startSession();
     try {
       await session.withTransaction(async () => {
-        // Serialize all system-admin lifecycle changes to prevent concurrent last-admin lockout.
         await AdminLifecycleLock.findOneAndUpdate(
           { _id: 'system-admin-lifecycle' },
           { $inc: { sequence: 1 } },
@@ -165,47 +168,30 @@ async function setUserStatus(userId, status, actor) {
         assertCanDisableLastSystemAdmin(target, activeAdminCount);
         const update = await User.updateOne(
           { _id: target._id, role: 'system_admin', status: 'active' },
-          { $set: { status: 'disabled' } },
-          { session }
+          { $set: { status: 'disabled' } }, { session }
         );
         if (update.modifiedCount !== 1)
           throw Object.assign(new Error('USER_STATUS_CONFLICT'), { status: 409, code: 'USER_STATUS_CONFLICT' });
         await Session.updateMany({ userId: target._id, revokedAt: null }, { $set: { revokedAt: new Date() } }, { session });
       });
-    } finally {
-      await session.endSession();
-    }
+    } finally { await session.endSession(); }
     return User.findById(target._id);
   }
 
-  // Persist the account state and revoke its sessions atomically.
   const session = await mongoose.startSession();
   try {
     await session.withTransaction(async () => {
       const update = await User.updateOne(
         { _id: target._id, status: target.status },
-        { $set: { status } },
-        { session }
+        { $set: { status } }, { session }
       );
-      if (update.modifiedCount !== 1) {
-        throw Object.assign(new Error('USER_STATUS_CONFLICT'), {
-          status: 409,
-          code: 'USER_STATUS_CONFLICT'
-        });
-      }
-
-      if (status === 'disabled') {
-        await Session.updateMany(
-          { userId: target._id, revokedAt: null },
-          { $set: { revokedAt: new Date() } },
-          { session }
-        );
-      }
+      if (update.modifiedCount !== 1)
+        throw Object.assign(new Error('USER_STATUS_CONFLICT'), { status: 409, code: 'USER_STATUS_CONFLICT' });
+      if (status === 'disabled') await Session.updateMany(
+        { userId: target._id, revokedAt: null }, { $set: { revokedAt: new Date() } }, { session }
+      );
     });
-  } finally {
-    await session.endSession();
-  }
-
+  } finally { await session.endSession(); }
   return User.findById(target._id);
 }
 
@@ -222,16 +208,13 @@ async function assignRole(userId, input, actor) {
   assertCanGrantRole(actor, target, role, scopeType, input.organizationId);
 
   const candidate = {
-    roleId: role._id,
-    scopeType,
+    roleId: role._id, scopeType,
     organizationId: scopeType === 'global' ? null : target.organizationId,
     siteId: scopeType === 'site' ? input.siteId : null
   };
   if (scopeType === 'global') {
     if (actor.role !== 'system_admin') throw Object.assign(new Error('GLOBAL_ROLE_FORBIDDEN'), { status: 403, code: 'GLOBAL_ROLE_FORBIDDEN' });
-  } else if (scopeType === 'organization') {
-    // Organization-scope permission is enforced by assertCanGrantRole above.
-  } else {
+  } else if (scopeType === 'site') {
     if (!mongoose.isValidObjectId(input.siteId))
       throw Object.assign(new Error('SITE_SCOPE_INVALID'), { status: 400, code: 'SITE_SCOPE_INVALID' });
     const site = await Site.findOne({ _id: input.siteId, organizationId: target.organizationId, status: 'active' });
