@@ -1,0 +1,14 @@
+'use strict';
+const express = require('express');
+const controller = require('../controllers/defect.controller');
+const { authenticate, authorize, requirePasswordChange } = require('../middlewares/authorize');
+const router = express.Router();
+router.use(authenticate, requirePasswordChange);
+router.post('/', authorize('defects', 'create', req => ({ organizationId: req.body?.organizationId, siteId: req.body?.siteId })), controller.create);
+router.get('/', authorize('defects', 'read_own', req => ({ siteId: req.query.siteId, organizationId: req.auth.user.organizationId })), controller.list);
+router.post('/:defectId/containment', authorize('defects', 'manage', req => ({ organizationId: req.body?.organizationId || req.auth.user.organizationId, siteId: req.body?.siteId })), controller.containment);
+router.post('/:defectId/close', authorize('defects', 'manage', req => ({ organizationId: req.body?.organizationId || req.auth.user.organizationId, siteId: req.body?.siteId })), controller.close);
+router.post('/:defectId/ncr', authorize('ncr', 'create', req => ({ organizationId: req.body?.organizationId || req.auth.user.organizationId, siteId: req.body?.siteId })), controller.openNcr);
+router.get('/ncr', authorize('ncr', 'read', req => ({ siteId: req.query.siteId, organizationId: req.auth.user.organizationId })), controller.listNcr);
+router.patch('/ncr/:ncrId/8d', authorize('ncr', 'manage', req => ({ organizationId: req.body?.organizationId || req.auth.user.organizationId, siteId: req.body?.siteId })), controller.update8D);
+module.exports = router;
