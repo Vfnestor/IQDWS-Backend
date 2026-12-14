@@ -2,6 +2,7 @@
 
 const crypto = require('node:crypto');
 const bcrypt = require('bcryptjs');
+const mongoose = require('mongoose');
 const jwt = require('jsonwebtoken');
 const { User, Session } = require('../models/identity.models');
 
@@ -133,15 +134,38 @@ async function changePassword(userId, currentPassword, newPassword, currentSessi
   if (await bcrypt.compare(newPassword, user.passwordHash))
     throw Object.assign(new Error('PASSWORD_MUST_BE_DIFFERENT'), { status: 400, code: 'PASSWORD_MUST_BE_DIFFERENT' });
 
-  user.passwordHash = await bcrypt.hash(newPassword, 12);
+  const nextPasswordHash = await bcrypt.hash(newPassword, 12);
+  const session = await mongoose.startSession();
+  try {
+    await session.withTransaction(async () => {
+      const update = await User.updateOne(
+        { _id: user._id, status: 'active', passwordHash: user.passwordHash },
+        { $set: {
+          passwordHash: nextPasswordHash,
+          passwordChangeRequired: false,
+          failedLoginAttempts: 0,
+          lockUntil: null
+        } },
+        { session }
+      );
+      if (update.modifiedCount !== 1) {
+        throw Object.assign(new Error('PASSWORD_CHANGE_CONFLICT'), {
+          status: 409,
+          code: 'PASSWORD_CHANGE_CONFLICT'
+        });
+      }
+
+      await Session.updateMany(
+        { userId: user._id, _id: { $ne: currentSessionId }, revokedAt: null },
+        { $set: { revokedAt: new Date() } },
+        { session }
+      );
+    });
+  } finally {
+    await session.endSession();
+  }
+
   user.passwordChangeRequired = false;
-  user.failedLoginAttempts = 0;
-  user.lockUntil = null;
-  await user.save();
-  await Session.updateMany(
-    { userId: user._id, _id: { $ne: currentSessionId }, revokedAt: null },
-    { $set: { revokedAt: new Date() } }
-  );
   return publicUser(user);
 }
 
