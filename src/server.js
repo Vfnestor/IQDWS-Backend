@@ -7,6 +7,7 @@ const cors = require('cors');
 const mongoose = require('mongoose');
 const authRoutes = require('./routes/auth.routes');
 const userRoutes = require('./routes/user.routes');
+const adminRoutes = require('./routes/admin.routes');
 const identityService = require('./modules/identity/identity.service');
 
 function loadConfig() {
@@ -39,6 +40,7 @@ app.get('/api/v1/health', (_request, response) => {
   });
 });
 app.use('/api/v1/auth', authRoutes);
+app.use('/api/v1/admin', adminRoutes);
 app.use('/api/v1', userRoutes);
 app.use((_request, response) => response.status(404).json({ error: { code: 'NOT_FOUND', message: 'Resource not found' } }));
 app.use((error, _request, response, _next) => {
