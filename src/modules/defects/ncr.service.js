@@ -109,4 +109,14 @@ async function list({actor,siteId,limit=50}={}) {
     .limit(Math.min(Math.max(parseInt(limit,10)||50,1),100)).populate('createdBy','email').populate('d1Team','email')
     .populate('closureApproval.approvedBy','email').lean();
 }
-module.exports={openFromDefect,update8D,list,validateTeam};
+async function auditHistory(id,{actor,limit=100}={}) {
+  if(!mongoose.isValidObjectId(id)) throw fail('NCR_ID_INVALID');
+  const n=await Ncr.findById(id).select('_id organizationId siteId').lean();
+  if(!n) throw fail('NCR_NOT_FOUND',404);
+  await ds.requirePermit(actor,'ncr','read',n.organizationId,n.siteId);
+  const events=await NcrAuditEvent.find({aggregateType:'ncr',aggregateId:n._id,organizationId:n.organizationId,siteId:n.siteId})
+    .sort({version:1,occurredAt:1}).limit(Math.min(Math.max(parseInt(limit,10)||100,1),200))
+    .populate('actorId','email').lean();
+  return events;
+}
+module.exports={openFromDefect,update8D,list,validateTeam,auditHistory};
