@@ -8,4 +8,5 @@ async function close(req, res, next) { try { return res.json({ defect: await ser
 async function openNcr(req, res, next) { try { return res.status(201).json({ ncr: await ncrService.openFromDefect(req.params.defectId, req.body || {}, req.auth.user) }); } catch (e) { return next(e); } }
 async function listNcr(req, res, next) { try { return res.json({ items: await ncrService.list({ actor: req.auth.user, siteId: req.query.siteId, limit: req.query.limit }) }); } catch (e) { return next(e); } }
 async function update8D(req, res, next) { try { return res.json({ ncr: await ncrService.update8D(req.params.ncrId, req.body || {}, req.auth.user) }); } catch (e) { return next(e); } }
-module.exports = { create, list, containment, close, openNcr, listNcr, update8D };
+async function listNcrAudit(req, res, next) { try { return res.json({ items: await ncrService.auditHistory(req.params.ncrId, { actor: req.auth.user, limit: req.query.limit }) }); } catch (e) { return next(e); } }
+module.exports = { create, list, containment, close, openNcr, listNcr, update8D, listNcrAudit };
