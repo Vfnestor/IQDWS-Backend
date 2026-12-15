@@ -7,9 +7,10 @@ r.use(authenticate, requirePasswordChange);
 // Domain services authorize against persisted Defect/NCR organization and site IDs.
 r.post('/', c.create);
 r.get('/', c.list);
+r.get('/ncr', c.listNcr);
+r.get('/ncr/:ncrId/audit', c.listNcrAudit);
+r.patch('/ncr/:ncrId/8d', c.update8D);
 r.post('/:defectId/containment', c.containment);
 r.post('/:defectId/close', c.close);
 r.post('/:defectId/ncr', c.openNcr);
-r.get('/ncr', c.listNcr);
-r.patch('/ncr/:ncrId/8d', c.update8D);
 module.exports = r;
