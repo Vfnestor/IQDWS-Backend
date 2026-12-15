@@ -1,10 +1,15 @@
 'use strict';
-const express=require('express'),c=require('../controllers/defect.controller');const {authenticate,authorize,requirePasswordChange}=require('../middlewares/authorize');const r=express.Router();r.use(authenticate,requirePasswordChange);
-r.post('/',authorize('defects','create',q=>({organizationId:q.body?.organizationId,siteId:q.body?.siteId})),c.create);
-r.get('/',authorize('defects','read_own',q=>({organizationId:q.auth.user.organizationId,siteId:q.query.siteId})),c.list);
-r.post('/:defectId/containment',authorize('defects','manage',q=>({organizationId:q.auth.user.organizationId,siteId:q.body?.siteId})),c.containment);
-r.post('/:defectId/close',authorize('defects','manage',q=>({organizationId:q.auth.user.organizationId,siteId:q.body?.siteId})),c.close);
-r.post('/:defectId/ncr',authorize('ncr','create',q=>({organizationId:q.auth.user.organizationId,siteId:q.body?.siteId})),c.openNcr);
-r.get('/ncr',authorize('ncr','read',q=>({organizationId:q.auth.user.organizationId,siteId:q.query.siteId})),c.listNcr);
-r.patch('/ncr/:ncrId/8d',authorize('ncr','manage',q=>({organizationId:q.auth.user.organizationId,siteId:q.body?.siteId})),c.update8D);
-module.exports=r;
+const express = require('express');
+const c = require('../controllers/defect.controller');
+const { authenticate, requirePasswordChange } = require('../middlewares/authorize');
+const r = express.Router();
+r.use(authenticate, requirePasswordChange);
+// Domain services authorize against persisted Defect/NCR organization and site IDs.
+r.post('/', c.create);
+r.get('/', c.list);
+r.post('/:defectId/containment', c.containment);
+r.post('/:defectId/close', c.close);
+r.post('/:defectId/ncr', c.openNcr);
+r.get('/ncr', c.listNcr);
+r.patch('/ncr/:ncrId/8d', c.update8D);
+module.exports = r;
