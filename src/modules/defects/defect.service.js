@@ -1,83 +1,19 @@
 'use strict';
-const mongoose = require('mongoose');
-const Defect = require('./defect.model');
-const Counter = require('./defect-counter.model');
-const Site = require('../organization/site.model');
-const Role = require('../identity/role.model');
-function fail(code, status = 400) { return Object.assign(new Error(code), { code, status }); }
-function id(value) { return value == null ? '' : String(value); }
-async function canAccessSite(actor, organizationId, siteId) {
-  if (actor.role === 'system_admin') return true;
-  const assignments = (actor.roleAssignments || []).filter(a => a.status === 'active' &&
-    ((a.scopeType === 'organization' && id(a.organizationId) === id(organizationId)) ||
-     (a.scopeType === 'site' && id(a.organizationId) === id(organizationId) && id(a.siteId) === id(siteId))));
-  if (!assignments.length) return false;
-  const roleIds = assignments.map(a => a.roleId?._id || a.roleId).filter(Boolean);
-  const roles = await Role.find({ _id: { $in: roleIds }, status: 'active' }).populate('permissions', 'resource action').lean();
-  const permitted = new Set(roles.flatMap(r => (r.permissions || []).map(p => `${p.resource}:${p.action}`)));
-  return permitted.has('defects:create') || permitted.has('defects:read_own') || permitted.has('defects:read_site') || permitted.has('defects:update_assigned') || permitted.has('defects:manage');
-}
-function validateCreate(input) {
-  if (!input || !mongoose.isValidObjectId(input.organizationId) || !mongoose.isValidObjectId(input.siteId)) throw fail('DEFECT_SCOPE_INVALID');
-  if (typeof input.title !== 'string' || !input.title.trim() || input.title.length > 160 || typeof input.description !== 'string' || !input.description.trim() || input.description.length > 5000) throw fail('DEFECT_INPUT_INVALID');
-  if (!['process', 'product', 'material', 'equipment', 'documentation', 'other'].includes(input.category)) throw fail('DEFECT_CATEGORY_INVALID');
-  if (!['low', 'medium', 'high', 'critical'].includes(input.severity)) throw fail('DEFECT_SEVERITY_INVALID');
-  const quantity = input.quantityAffected === undefined ? 0 : input.quantityAffected;
-  if (!Number.isSafeInteger(quantity) || quantity < 0 || quantity > 100000000) throw fail('DEFECT_QUANTITY_INVALID');
-  for (const key of ['productionLine', 'productCode', 'lotNumber']) if (input[key] != null && (typeof input[key] !== 'string' || input[key].length > 80)) throw fail('DEFECT_INPUT_INVALID');
-}
-async function nextNumber(siteId) {
-  const key = `DEF-${new Date().getUTCFullYear()}`;
-  const counter = await Counter.findOneAndUpdate({ _id: key }, { $inc: { sequence: 1 } }, { upsert: true, new: true, setDefaultsOnInsert: true });
-  return `DEF-${new Date().getUTCFullYear()}-${String(counter.sequence).padStart(8, '0')}`;
-}
-async function create(input, actor) {
-  validateCreate(input);
-  const site = await Site.findOne({ _id: input.siteId, organizationId: input.organizationId, status: 'active' }).select('_id organizationId').lean();
-  if (!site) throw fail('DEFECT_SCOPE_INVALID', 404);
-  if (actor.role !== 'system_admin' && !(await canAccessSite(actor, site.organizationId, site._id))) throw fail('DEFECT_SCOPE_FORBIDDEN', 403);
-  const number = await nextNumber(site._id);
-  return Defect.create({ number, organizationId: site.organizationId, siteId: site._id, title: input.title.trim(), description: input.description.trim(), category: input.category, severity: input.severity, productionLine: (input.productionLine || '').trim(), productCode: (input.productCode || '').trim(), lotNumber: (input.lotNumber || '').trim(), quantityAffected: input.quantityAffected ?? 0, createdBy: actor._id });
-}
-async function list({ actor, siteId, status, limit = 50, before } = {}) {
-  if (actor.role !== 'system_admin' && !mongoose.isValidObjectId(siteId)) throw fail('DEFECT_SITE_REQUIRED', 400);
-  const query = {};
-  if (actor.role !== 'system_admin') {
-    const site = await Site.findOne({ _id: siteId, status: 'active' }).select('_id organizationId').lean();
-    if (!site || !(await canAccessSite(actor, site.organizationId, site._id))) throw fail('DEFECT_SCOPE_FORBIDDEN', 403);
-    const roles = await Role.find({ _id: { $in: (actor.roleAssignments || []).filter(a => a.status === 'active').map(a => a.roleId?._id || a.roleId) }, status: 'active' }).populate('permissions', 'resource action').lean();
-    const codes = new Set(roles.flatMap(r => (r.permissions || []).map(p => `${p.resource}:${p.action}`)));
-    query.siteId = site._id;
-    if (!codes.has('defects:read_site') && !codes.has('defects:manage')) query.createdBy = actor._id;
-  } else if (siteId) {
-    if (!mongoose.isValidObjectId(siteId)) throw fail('DEFECT_SCOPE_INVALID');
-    query.siteId = siteId;
-  }
-  if (status) { if (!['open', 'under_review', 'contained', 'ncr_open', 'closed'].includes(status)) throw fail('DEFECT_STATUS_INVALID'); query.status = status; }
-  if (before) { const date = new Date(before); if (Number.isNaN(date.getTime())) throw fail('DEFECT_CURSOR_INVALID'); query.createdAt = { $lt: date }; }
-  const safeLimit = Math.min(Math.max(Number.parseInt(limit, 10) || 50, 1), 100);
-  return Defect.find(query).sort({ createdAt: -1, _id: -1 }).limit(safeLimit).populate('createdBy', 'email').populate('assignedTo', 'email').lean();
-}
-async function addContainment(defectId, input, actor) {
-  if (!mongoose.isValidObjectId(defectId) || typeof input?.containment !== 'string' || !input.containment.trim() || input.containment.length > 3000 || !Number.isInteger(input.expectedVersion) || input.expectedVersion < 1) throw fail('DEFECT_CONTAINMENT_INVALID');
-  const defect = await Defect.findById(defectId);
-  if (!defect) throw fail('DEFECT_NOT_FOUND', 404);
-  if (actor.role !== 'system_admin' && !(await canAccessSite(actor, defect.organizationId, defect.siteId))) throw fail('DEFECT_SCOPE_FORBIDDEN', 403);
-  if (defect.version !== input.expectedVersion) throw fail('DEFECT_VERSION_CONFLICT', 409);
-  if (defect.status === 'closed') throw fail('DEFECT_ALREADY_CLOSED', 409);
-  const updated = await Defect.findOneAndUpdate({ _id: defect._id, version: input.expectedVersion, status: { $ne: 'closed' } }, { $set: { containment: input.containment.trim(), containmentAt: new Date(), status: 'contained' }, $inc: { version: 1 } }, { new: true });
-  if (!updated) throw fail('DEFECT_VERSION_CONFLICT', 409);
-  return updated;
-}
-async function close(defectId, input, actor) {
-  if (!mongoose.isValidObjectId(defectId) || !Number.isInteger(input?.expectedVersion) || input.expectedVersion < 1) throw fail('DEFECT_CLOSE_INVALID');
-  const defect = await Defect.findById(defectId);
-  if (!defect) throw fail('DEFECT_NOT_FOUND', 404);
-  if (actor.role !== 'system_admin' && !(await canAccessSite(actor, defect.organizationId, defect.siteId))) throw fail('DEFECT_SCOPE_FORBIDDEN', 403);
-  if (defect.status === 'closed') throw fail('DEFECT_ALREADY_CLOSED', 409);
-  if (defect.version !== input.expectedVersion) throw fail('DEFECT_VERSION_CONFLICT', 409);
-  const updated = await Defect.findOneAndUpdate({ _id: defect._id, version: input.expectedVersion, status: { $ne: 'closed' } }, { $set: { status: 'closed', closedBy: actor._id, closedAt: new Date() }, $inc: { version: 1 } }, { new: true });
-  if (!updated) throw fail('DEFECT_VERSION_CONFLICT', 409);
-  return updated;
-}
-module.exports = { create, list, addContainment, close, canAccessSite };
+const mongoose=require('mongoose');
+const Defect=require('./defect.model');
+const Counter=require('./defect-counter.model');
+const Site=require('../organization/site.model');
+const {evaluatePrincipal}=require('../identity/policy.engine');
+function fail(code,status=400){return Object.assign(new Error(code),{code,status});}
+async function permit(actor,resource,action,org,site){return actor?.role==='system_admin'||evaluatePrincipal(actor,resource,action,{organizationId:org,siteId:site});}
+async function requirePermit(actor,resource,action,org,site){if(!(await permit(actor,resource,action,org,site)))throw fail('FORBIDDEN',403);}
+function validId(v){return mongoose.isValidObjectId(v);}
+function validateCreate(x){if(!x||!validId(x.organizationId)||!validId(x.siteId))throw fail('DEFECT_SCOPE_INVALID');if(typeof x.title!=='string'||!x.title.trim()||x.title.length>160||typeof x.description!=='string'||!x.description.trim()||x.description.length>5000)throw fail('DEFECT_INPUT_INVALID');if(!['process','product','material','equipment','documentation','other'].includes(x.category))throw fail('DEFECT_CATEGORY_INVALID');if(!['low','medium','high','critical'].includes(x.severity))throw fail('DEFECT_SEVERITY_INVALID');if(!Number.isSafeInteger(x.quantityAffected??0)||(x.quantityAffected??0)<0||(x.quantityAffected??0)>1e8)throw fail('DEFECT_QUANTITY_INVALID');for(const k of ['productionLine','productCode','lotNumber'])if(x[k]!=null&&(typeof x[k]!=='string'||x[k].length>80))throw fail('DEFECT_INPUT_INVALID');}
+async function nextNumber(){const year=new Date().getUTCFullYear(),key=`DEF-${year}`;const c=await Counter.findOneAndUpdate({_id:key},{$inc:{sequence:1}},{upsert:true,new:true,setDefaultsOnInsert:true});return `${key}-${String(c.sequence).padStart(8,'0')}`;}
+async function getSite(siteId,orgId){if(!validId(siteId))throw fail('DEFECT_SITE_REQUIRED');const q={_id:siteId,status:'active'};if(orgId)q.organizationId=orgId;const s=await Site.findOne(q).select('_id organizationId').lean();if(!s)throw fail('DEFECT_SCOPE_FORBIDDEN',403);return s;}
+async function create(x,actor){validateCreate(x);const s=await getSite(x.siteId,x.organizationId);await requirePermit(actor,'defects','create',s.organizationId,s._id);return Defect.create({number:await nextNumber(),organizationId:s.organizationId,siteId:s._id,title:x.title.trim(),description:x.description.trim(),category:x.category,severity:x.severity,productionLine:(x.productionLine||'').trim(),productCode:(x.productCode||'').trim(),lotNumber:(x.lotNumber||'').trim(),quantityAffected:x.quantityAffected??0,createdBy:actor._id});}
+async function list({actor,siteId,status,limit=50,before}={}){const s=actor?.role==='system_admin'&& !siteId?null:await getSite(siteId,actor.organizationId);const q={};if(s){q.siteId=s._id;const own=await permit(actor,'defects','read_own',s.organizationId,s._id),site=await permit(actor,'defects','read_site',s.organizationId,s._id),manage=await permit(actor,'defects','manage',s.organizationId,s._id);if(!own&&!site&&!manage)throw fail('FORBIDDEN',403);if(!site&&!manage)q.createdBy=actor._id;}else if(siteId){if(!validId(siteId))throw fail('DEFECT_SCOPE_INVALID');q.siteId=siteId;}if(status){if(!['open','under_review','contained','ncr_open','closed'].includes(status))throw fail('DEFECT_STATUS_INVALID');q.status=status;}if(before){const d=new Date(before);if(Number.isNaN(d.getTime()))throw fail('DEFECT_CURSOR_INVALID');q.createdAt={$lt:d};}return Defect.find(q).sort({createdAt:-1,_id:-1}).limit(Math.min(Math.max(parseInt(limit,10)||50,1),100)).populate('createdBy','email').populate('assignedTo','email').lean();}
+async function load(id){if(!validId(id))throw fail('DEFECT_ID_INVALID');const d=await Defect.findById(id);if(!d)throw fail('DEFECT_NOT_FOUND',404);return d;}
+async function addContainment(id,x,actor){if(typeof x?.containment!=='string'||!x.containment.trim()||x.containment.length>3000||!Number.isInteger(x.expectedVersion))throw fail('DEFECT_CONTAINMENT_INVALID');const d=await load(id);await requirePermit(actor,'defects','manage',d.organizationId,d.siteId);if(d.status==='closed')throw fail('DEFECT_ALREADY_CLOSED',409);const u=await Defect.findOneAndUpdate({_id:d._id,version:x.expectedVersion,status:{$ne:'closed'}},{$set:{containment:x.containment.trim(),containmentAt:new Date(),status:'contained'},$inc:{version:1}},{new:true});if(!u)throw fail('DEFECT_VERSION_CONFLICT',409);return u;}
+async function close(id,x,actor){if(!Number.isInteger(x?.expectedVersion))throw fail('DEFECT_CLOSE_INVALID');const d=await load(id);await requirePermit(actor,'defects','manage',d.organizationId,d.siteId);if(d.status==='closed')throw fail('DEFECT_ALREADY_CLOSED',409);const u=await Defect.findOneAndUpdate({_id:d._id,version:x.expectedVersion,status:{$ne:'closed'}},{$set:{status:'closed',closedBy:actor._id,closedAt:new Date()},$inc:{version:1}},{new:true});if(!u)throw fail('DEFECT_VERSION_CONFLICT',409);return u;}
+module.exports={create,list,addContainment,close,load,permit,requirePermit,getSite};

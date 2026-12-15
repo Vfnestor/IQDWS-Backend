@@ -1,19 +1,5 @@
 'use strict';
-const Permission = require('../identity/permission.model');
-const Role = require('../identity/role.model');
-const GRANTS = Object.freeze({
-  standard_user: ['defects:create', 'defects:read_own'],
-  quality_manager: ['defects:read_own', 'defects:read_site', 'defects:manage', 'ncr:create', 'ncr:read', 'ncr:manage']
-});
-async function ensureDefectPermissions() {
-  const ids = new Map();
-  for (const code of [...new Set(Object.values(GRANTS).flat())]) {
-    const [resource, action] = code.split(':');
-    const row = await Permission.findOneAndUpdate({ resource, action }, { $setOnInsert: { resource, action, description: `${action} ${resource}` } }, { upsert: true, new: true, setDefaultsOnInsert: true });
-    ids.set(code, row._id);
-  }
-  for (const [roleCode, codes] of Object.entries(GRANTS)) {
-    await Role.updateOne({ code: roleCode, isSystem: true }, { $addToSet: { permissions: { $each: codes.map(code => ids.get(code)) } } });
-  }
-}
-module.exports = { ensureDefectPermissions };
+const Permission=require('../identity/permission.model');const Role=require('../identity/role.model');
+const GRANTS={standard_user:['defects:create','defects:read_own'],quality_manager:['defects:create','defects:read_own','defects:read_site','defects:manage','ncr:create','ncr:read','ncr:manage','ncr:approve']};
+async function ensureDefectPermissions(){const ids=new Map();for(const code of [...new Set(Object.values(GRANTS).flat())]){const [resource,action]=code.split(':');const p=await Permission.findOneAndUpdate({resource,action},{$setOnInsert:{resource,action,description:`${action} ${resource}`}},{upsert:true,new:true,setDefaultsOnInsert:true});ids.set(code,p._id);}const managed=await Permission.find({resource:{$in:['defects','ncr']}}).distinct('_id');for(const [code,codes] of Object.entries(GRANTS)){const role=await Role.findOne({code,isSystem:true});if(!role)continue;await Role.updateOne({_id:role._id},{$pull:{permissions:{$in:managed}}});await Role.updateOne({_id:role._id},{$addToSet:{permissions:{$each:codes.map(c=>ids.get(c))}}});}}
+module.exports={ensureDefectPermissions};

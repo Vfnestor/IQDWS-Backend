@@ -1,82 +1,8 @@
 'use strict';
-const mongoose = require('mongoose');
-const crypto = require('node:crypto');
-const Defect = require('./defect.model');
-const Ncr = require('./ncr.model');
-const defectService = require('./defect.service');
-function fail(code, status = 400) { return Object.assign(new Error(code), { code, status }); }
-async function openFromDefect(defectId, input, actor) {
-  if (!mongoose.isValidObjectId(defectId) || typeof input?.problemStatement !== 'string' || !input.problemStatement.trim() || input.problemStatement.length > 3000) throw fail('NCR_INPUT_INVALID');
-  const defect = await Defect.findById(defectId);
-  if (!defect) throw fail('DEFECT_NOT_FOUND', 404);
-  if (actor.role !== 'system_admin' && !(await defectService.canAccessSite(actor, defect.organizationId, defect.siteId))) throw fail('DEFECT_SCOPE_FORBIDDEN', 403);
-  const number = `NCR-${new Date().getUTCFullYear()}-${crypto.randomBytes(8).toString('hex').toUpperCase()}`;
-  const session = await mongoose.startSession();
-  let created;
-  try {
-    await session.withTransaction(async () => {
-      const currentDefect = await Defect.findOne({ _id: defect._id, status: { $ne: 'closed' } }).session(session);
-      if (!currentDefect) throw fail('DEFECT_ALREADY_CLOSED', 409);
-      const [ncr] = await Ncr.create([{ number, defectId: defect._id, organizationId: defect.organizationId, siteId: defect.siteId, problemStatement: input.problemStatement.trim(), createdBy: actor._id }], { session });
-      const updated = await Defect.updateOne({ _id: defect._id, status: { $ne: 'closed' } }, { $set: { status: 'ncr_open' }, $inc: { version: 1 } }, { session });
-      if (updated.modifiedCount !== 1) throw fail('DEFECT_STATUS_CONFLICT', 409);
-      created = ncr;
-    });
-    return created;
-  } catch (error) {
-    if (error?.code === 11000) throw fail('NCR_ALREADY_EXISTS', 409);
-    throw error;
-  } finally { await session.endSession(); }
-}
-async function update8D(ncrId, input, actor) {
-  if (!mongoose.isValidObjectId(ncrId) || !Number.isInteger(input?.expectedVersion) || input.expectedVersion < 1) throw fail('NCR_INPUT_INVALID');
-  const fields = ['d1Team', 'd2ProblemDescription', 'd3Containment', 'd4RootCause', 'd5CorrectiveAction', 'd6ImplementationEvidence', 'd7Prevention', 'd8ClosureApproval'];
-  const update = {};
-  for (const field of fields) if (input[field] !== undefined) {
-    if (field === 'd1Team') {
-      if (!Array.isArray(input[field]) || input[field].length > 20 || input[field].some(id => !mongoose.isValidObjectId(id))) throw fail('NCR_TEAM_INVALID');
-      update[field] = [...new Set(input[field].map(String))];
-    } else {
-      if (typeof input[field] !== 'string' || input[field].length > (field === 'd3Containment' || field === 'd6ImplementationEvidence' || field === 'd8ClosureApproval' ? 3000 : 5000)) throw fail('NCR_FIELD_INVALID');
-      update[field] = input[field].trim();
-    }
-  }
-  if (!Object.keys(update).length) throw fail('NCR_UPDATE_EMPTY');
-  const ncr = await Ncr.findById(ncrId);
-  if (!ncr) throw fail('NCR_NOT_FOUND', 404);
-  if (actor.role !== 'system_admin' && !(await defectService.canAccessSite(actor, ncr.organizationId, ncr.siteId))) throw fail('DEFECT_SCOPE_FORBIDDEN', 403);
-  const nextStatus = input.status;
-  if (nextStatus !== undefined) {
-    const order = ['open', 'investigating', 'corrective_action', 'verification', 'closed'];
-    const currentIndex = order.indexOf(ncr.status);
-    const nextIndex = order.indexOf(nextStatus);
-    if (nextIndex < 0 || nextIndex > currentIndex + 1) throw fail('NCR_STATUS_TRANSITION_INVALID', 409);
-    const merged = { ...ncr.toObject(), ...update };
-    if (nextStatus === 'corrective_action' && !String(merged.d4RootCause || '').trim()) throw fail('NCR_ROOT_CAUSE_REQUIRED', 409);
-    if (nextStatus === 'verification' && !String(merged.d5CorrectiveAction || '').trim()) throw fail('NCR_CORRECTIVE_ACTION_REQUIRED', 409);
-    if (nextStatus === 'closed') {
-      const complete = Array.isArray(merged.d1Team) && merged.d1Team.length > 0 &&
-        ['d2ProblemDescription', 'd3Containment', 'd4RootCause', 'd5CorrectiveAction', 'd6ImplementationEvidence', 'd7Prevention', 'd8ClosureApproval'].every(key => typeof merged[key] === 'string' && merged[key].trim());
-      if (!complete) throw fail('NCR_8D_INCOMPLETE', 409);
-    }
-    update.status = nextStatus;
-  }
-  const result = await Ncr.findOneAndUpdate({ _id: ncr._id, version: input.expectedVersion }, { $set: update, $inc: { version: 1 } }, { new: true, runValidators: true });
-  if (!result) throw fail('NCR_VERSION_CONFLICT', 409);
-  return result;
-}
-async function list({ actor, siteId, limit = 50 } = {}) {
-  if (actor.role !== 'system_admin' && !mongoose.isValidObjectId(siteId)) throw fail('DEFECT_SITE_REQUIRED');
-  const query = {};
-  if (siteId) query.siteId = siteId;
-  if (actor.role !== 'system_admin') {
-    const sample = await Ncr.findOne(query).select('organizationId siteId').lean();
-    if (sample && !(await defectService.canAccessSite(actor, sample.organizationId, sample.siteId))) throw fail('DEFECT_SCOPE_FORBIDDEN', 403);
-    // The site must be explicitly within an active assignment even when it has no NCRs.
-    const DefectSite = require('../organization/site.model');
-    const site = await DefectSite.findOne({ _id: siteId, status: 'active' }).select('_id organizationId').lean();
-    if (!site || !(await defectService.canAccessSite(actor, site.organizationId, site._id))) throw fail('DEFECT_SCOPE_FORBIDDEN', 403);
-  }
-  return Ncr.find(query).sort({ createdAt: -1, _id: -1 }).limit(Math.min(Math.max(Number.parseInt(limit, 10) || 50, 1), 100)).populate('createdBy', 'email').populate('d1Team', 'email').lean();
-}
-module.exports = { openFromDefect, update8D, list };
+const mongoose=require('mongoose'),crypto=require('node:crypto');const Defect=require('./defect.model'),Ncr=require('./ncr.model'),User=require('../identity/user.model'),Site=require('../organization/site.model'),ds=require('./defect.service');
+function fail(c,s=400){return Object.assign(new Error(c),{code:c,status:s});}
+async function openFromDefect(id,x,actor){if(!mongoose.isValidObjectId(id)||typeof x?.problemStatement!=='string'||!x.problemStatement.trim()||x.problemStatement.length>3000)throw fail('NCR_INPUT_INVALID');const d=await ds.load(id);await ds.requirePermit(actor,'ncr','create',d.organizationId,d.siteId);if(d.status==='closed'||d.status==='ncr_open')throw fail('DEFECT_STATUS_CONFLICT',409);const session=await mongoose.startSession();let result;try{await session.withTransaction(async()=>{const current=await Defect.findOne({_id:d._id,status:d.status,version:d.version}).session(session);if(!current)throw fail('DEFECT_STATUS_CONFLICT',409);const [n]=await Ncr.create([{number:`NCR-${new Date().getUTCFullYear()}-${crypto.randomBytes(8).toString('hex').toUpperCase()}`,defectId:d._id,organizationId:d.organizationId,siteId:d.siteId,problemStatement:x.problemStatement.trim(),createdBy:actor._id}],{session});const changed=await Defect.updateOne({_id:d._id,status:d.status,version:d.version},{$set:{status:'ncr_open'},$inc:{version:1}},{session});if(changed.modifiedCount!==1)throw fail('DEFECT_STATUS_CONFLICT',409);result=n;});return result;}catch(e){if(e.code===11000)throw fail('NCR_ALREADY_EXISTS',409);throw e;}finally{await session.endSession();}}
+async function validateTeam(ids,org,site,session){if(!Array.isArray(ids)||ids.length<1||ids.length>20||ids.some(x=>!mongoose.isValidObjectId(x)))throw fail('NCR_TEAM_INVALID');const unique=[...new Set(ids.map(String))];if(unique.length!==ids.length)throw fail('NCR_TEAM_DUPLICATE');const s=await Site.findOne({_id:site,organizationId:org,status:'active'}).session(session||null).lean();if(!s)throw fail('NCR_SCOPE_INVALID',409);const users=await User.find({_id:{$in:unique},organizationId:org,status:'active'}).select('_id siteIds roleAssignments').session(session||null).lean();if(users.length!==unique.length)throw fail('NCR_TEAM_MEMBER_INVALID',422);for(const u of users){const allowed=(u.siteIds||[]).some(v=>String(v)===String(site))||(u.roleAssignments||[]).some(a=>a.status==='active'&&((a.scopeType==='organization'&&String(a.organizationId)===String(org))||(a.scopeType==='site'&&String(a.siteId)===String(site))));if(!allowed)throw fail('NCR_TEAM_SCOPE_INVALID',422);}return unique;}
+async function update8D(id,x,actor){if(!mongoose.isValidObjectId(id)||!Number.isInteger(x?.expectedVersion)||x.expectedVersion<1)throw fail('NCR_INPUT_INVALID');const n=await Ncr.findById(id);if(!n)throw fail('NCR_NOT_FOUND',404);await ds.requirePermit(actor,'ncr','manage',n.organizationId,n.siteId);if(n.status==='closed')throw fail('NCR_ALREADY_CLOSED',409);const fields=['d1Team','d2ProblemDescription','d3Containment','d4RootCause','d5CorrectiveAction','d6ImplementationEvidence','d7Prevention'],u={};for(const f of fields)if(x[f]!==undefined){if(f==='d1Team')u[f]=await validateTeam(x[f],n.organizationId,n.siteId);else{const max=['d3Containment','d6ImplementationEvidence'].includes(f)?3000:5000;if(typeof x[f]!=='string'||x[f].length>max)throw fail('NCR_FIELD_INVALID');u[f]=x[f].trim();}}const order=['open','investigating','corrective_action','verification','closed'];if(x.status!==undefined){const ni=order.indexOf(x.status),ci=order.indexOf(n.status);if(ni!==ci+1)throw fail('NCR_STATUS_TRANSITION_INVALID',409);const m={...n.toObject(),...u};if(x.status==='investigating'&&!m.d1Team?.length)throw fail('NCR_TEAM_REQUIRED',409);if(x.status==='corrective_action'&&!m.d4RootCause?.trim())throw fail('NCR_ROOT_CAUSE_REQUIRED',409);if(x.status==='verification'&&!m.d5CorrectiveAction?.trim())throw fail('NCR_CORRECTIVE_ACTION_REQUIRED',409);if(x.status==='closed'){if(!m.d1Team?.length||!['d2ProblemDescription','d3Containment','d4RootCause','d5CorrectiveAction','d6ImplementationEvidence','d7Prevention'].every(k=>String(m[k]||'').trim()))throw fail('NCR_8D_INCOMPLETE',409);await ds.requirePermit(actor,'ncr','approve',n.organizationId,n.siteId);if(String(actor._id)===String(n.createdBy))throw fail('NCR_SEPARATION_OF_DUTIES',403);u.closureApproval={approvedBy:actor._id,approvedAt:new Date(),comment:typeof x.approvalComment==='string'?x.approvalComment.trim().slice(0,2000):''};}u.status=x.status;}if(!Object.keys(u).length)throw fail('NCR_UPDATE_EMPTY');const saved=await Ncr.findOneAndUpdate({_id:n._id,version:x.expectedVersion,status:{$ne:'closed'}},{$set:u,$inc:{version:1}},{new:true,runValidators:true});if(!saved)throw fail('NCR_VERSION_CONFLICT',409);return saved;}
+async function list({actor,siteId,limit=50}={}){if(!mongoose.isValidObjectId(siteId))throw fail('DEFECT_SITE_REQUIRED');const s=await Site.findOne({_id:siteId,status:'active'}).select('_id organizationId').lean();if(!s)throw fail('DEFECT_SCOPE_FORBIDDEN',403);await ds.requirePermit(actor,'ncr','read',s.organizationId,s._id);return Ncr.find({siteId:s._id}).sort({createdAt:-1,_id:-1}).limit(Math.min(Math.max(parseInt(limit,10)||50,1),100)).populate('createdBy','email').populate('d1Team','email').populate('closureApproval.approvedBy','email').lean();}
+module.exports={openFromDefect,update8D,list};
