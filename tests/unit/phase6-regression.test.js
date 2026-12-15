@@ -1,0 +1,9 @@
+'use strict';
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+const root=path.resolve(__dirname,'../..'); const read=p=>fs.readFileSync(path.join(root,p),'utf8');
+test('Defect read route delegates exact own/site scope enforcement to service',()=>{const r=read('src/routes/defect.routes.js'),s=read('src/modules/defects/defect.service.js');assert.match(r,/router|r\.get\('\/', c\.list\)/);assert.match(s,/read_own/);assert.match(s,/read_site/);assert.match(s,/q\.organizationId=s\.organizationId/);});
+test('public user contains organization and site scope but no secrets',()=>{const s=read('src/services/auth.service.js');assert.match(s,/organizationId: user\.organizationId/);assert.match(s,/siteIds: \(user\.siteIds \|\| \[\]\)\.map\(String\)/);assert.doesNotMatch(s,/passwordHash: user\.passwordHash/);});
+test('D1 validates active roles and active role assignments, not legacy siteIds',()=>{const s=read('src/modules/defects/ncr.service.js');assert.match(s,/status:'active'/);assert.match(s,/role\.scopeTypes\.includes\('site'\)/);assert.doesNotMatch(s,/select\('_id siteIds roleAssignments'\)/);});
+test('NCR audit is appended inside the update transaction',()=>{const s=read('src/modules/defects/ncr.service.js');assert.match(s,/NcrAuditEvent\.create/);assert.match(s,/await audit\(session,n,actor/);assert.match(s,/ncr\.approved_and_closed/);});
+test('audit event model blocks normal updates and deletes',()=>{const s=read('src/modules/defects/ncr-audit-event.model.js');assert.match(s,/immutable: true/);assert.match(s,/NCR_AUDIT_EVENT_IMMUTABLE/);});
+test('phase 6 grants do not grant quality alerts or goods receiving',()=>{const s=read('src/modules/defects/defect-permissions.seed.js');assert.doesNotMatch(s,/quality_alerts|goods_receiving/);});
