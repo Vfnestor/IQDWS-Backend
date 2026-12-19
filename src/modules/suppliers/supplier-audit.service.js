@@ -14,6 +14,12 @@ async function requirePermit(actor,action,org,site){
   if(isAdmin(actor))return;
   if(!await evaluatePrincipal(actor,'supplier_audits',action,{organizationId:org,siteId:site}))throw fail('FORBIDDEN',403);
 }
+
+/*
+ * Validate team membership against real, active role assignments.
+ * Do not synthesize a system_admin principal here: doing so would make
+ * this check unconditionally true and bypass organization/site boundaries.
+ */
 async function assertActiveUsers(ids,organizationId,siteId){
   const normalized=[...new Set((ids||[]).map(String))];
   if(normalized.length>20||normalized.some(id=>!mongoose.isValidObjectId(id)))throw fail('SUPPLIER_AUDIT_TEAM_INVALID',422);
@@ -21,7 +27,13 @@ async function assertActiveUsers(ids,organizationId,siteId){
   const users=await User.find({_id:{$in:normalized},organizationId,status:'active'}).select('_id roleAssignments').lean();
   if(users.length!==normalized.length)throw fail('SUPPLIER_AUDIT_TEAM_INVALID',422);
   for(const user of users){
-    const eligible=isAdmin({role:'system_admin',status:'active'})||user.roleAssignments?.some(a=>a.status==='active'&&(a.scopeType==='global'||(a.scopeType==='organization'&&same(a.organizationId,organizationId))||(a.scopeType==='site'&&same(a.organizationId,organizationId)&&same(a.siteId,siteId))));
+    const eligible=(user.roleAssignments||[]).some(a=>
+      a.status==='active'&&(
+        a.scopeType==='global'||
+        (a.scopeType==='organization'&&same(a.organizationId,organizationId))||
+        (a.scopeType==='site'&&same(a.organizationId,organizationId)&&same(a.siteId,siteId))
+      )
+    );
     if(!eligible)throw fail('SUPPLIER_AUDIT_TEAM_SCOPE_INVALID',403);
   }
 }
@@ -46,7 +58,6 @@ async function create(x,actor){
   const lead=x.leadAuditorId||actor._id;
   const ids=[lead,...(Array.isArray(x.teamIds)?x.teamIds:[])];
   await assertActiveUsers(ids,supplier.organizationId,site._id);
-  if(!ids.some(id=>same(id,lead)))throw fail('SUPPLIER_AUDITOR_INVALID');
   const session=await mongoose.startSession();let result;
   try{await session.withTransaction(async()=>{
     const number=`SA-${plannedAt.getUTCFullYear()}-${new mongoose.Types.ObjectId().toString().slice(-8).toUpperCase()}`;
@@ -65,16 +76,30 @@ async function update(id,x,actor){
     if(['approved','cancelled'].includes(a.status))throw fail('SUPPLIER_AUDIT_LOCKED',409);
     const from=a.status,allowed=['scope','criteria','plannedAt','teamIds','summary','findings'];
     for(const k of Object.keys(x))if(!['expectedVersion','status',...allowed].includes(k))throw fail('SUPPLIER_AUDIT_FIELD_NOT_ALLOWED');
-    if(x.teamIds!==undefined){if(!Array.isArray(x.teamIds))throw fail('SUPPLIER_AUDIT_TEAM_INVALID');await assertActiveUsers(x.teamIds, a.organizationId,a.siteId);if(x.teamIds.some(v=>same(v,a.leadAuditorId)))throw fail('SUPPLIER_AUDIT_TEAM_INVALID');a.teamIds=[...new Set(x.teamIds.map(String))];}
+    if(x.teamIds!==undefined){
+      if(!Array.isArray(x.teamIds))throw fail('SUPPLIER_AUDIT_TEAM_INVALID');
+      await assertActiveUsers(x.teamIds,a.organizationId,a.siteId);
+      if(x.teamIds.some(v=>same(v,a.leadAuditorId)))throw fail('SUPPLIER_AUDIT_TEAM_INVALID');
+      a.teamIds=[...new Set(x.teamIds.map(String))];
+    }
     for(const k of allowed)if(x[k]!==undefined&&k!=='teamIds'){
       if(k==='plannedAt'){const d=new Date(x[k]);if(Number.isNaN(d.getTime()))throw fail('SUPPLIER_AUDIT_DATE_INVALID');a.plannedAt=d;}
       else if(k==='findings'){
         if(!Array.isArray(x[k])||x[k].length>100)throw fail('SUPPLIER_AUDIT_FINDINGS_INVALID');
         const ownerIds=x[k].map(f=>f.ownerId).filter(Boolean);if(ownerIds.length)await assertActiveUsers(ownerIds,a.organizationId,a.siteId);
-        a.findings=x[k].map(f=>{if(typeof f.title!=='string'||!f.title.trim()||f.title.length>180||typeof f.description!=='string'||!f.description.trim()||f.description.length>3000||!['observation','minor','major','critical'].includes(f.severity))throw fail('SUPPLIER_AUDIT_FINDING_INVALID');const dueDate=f.dueDate?new Date(f.dueDate):null;if(dueDate&&Number.isNaN(dueDate.getTime()))throw fail('SUPPLIER_AUDIT_FINDING_DATE_INVALID');return{_id:f._id,code:String(f.code||'').slice(0,32),title:f.title.trim(),description:f.description.trim(),severity:f.severity,clause:String(f.clause||'').slice(0,80),dueDate,ownerId:f.ownerId||null,status:['open','corrective_action_submitted','verified','accepted'].includes(f.status)?f.status:'open'};});
+        a.findings=x[k].map(f=>{
+          if(!f||typeof f.title!=='string'||!f.title.trim()||f.title.length>180||typeof f.description!=='string'||!f.description.trim()||f.description.length>3000||!['observation','minor','major','critical'].includes(f.severity))throw fail('SUPPLIER_AUDIT_FINDING_INVALID');
+          const dueDate=f.dueDate?new Date(f.dueDate):null;if(dueDate&&Number.isNaN(dueDate.getTime()))throw fail('SUPPLIER_AUDIT_FINDING_DATE_INVALID');
+          return{_id:f._id,code:String(f.code||'').slice(0,32),title:f.title.trim(),description:f.description.trim(),severity:f.severity,clause:String(f.clause||'').slice(0,80),dueDate,ownerId:f.ownerId||null,status:['open','corrective_action_submitted','verified','accepted'].includes(f.status)?f.status:'open'};
+        });
       }else{if(typeof x[k]!=='string'||x[k].length>(k==='scope'?2000:1000))throw fail('SUPPLIER_AUDIT_FIELD_INVALID');a[k]=x[k].trim();}
     }
-    if(x.status!==undefined){const next={planned:'in_progress',in_progress:'submitted'}[a.status];if(x.status!==next)throw fail('SUPPLIER_AUDIT_TRANSITION_INVALID',409);if(x.status==='submitted'&&(!a.summary.trim()||a.findings.some(f=>!f.title.trim())))throw fail('SUPPLIER_AUDIT_INCOMPLETE',409);a.status=x.status;if(x.status==='submitted')a.submittedAt=new Date();}
+    if(x.status!==undefined){
+      const next={planned:'in_progress',in_progress:'submitted'}[a.status];
+      if(x.status!==next)throw fail('SUPPLIER_AUDIT_TRANSITION_INVALID',409);
+      if(x.status==='submitted'&&(!a.summary.trim()||a.findings.some(f=>!f.title.trim())))throw fail('SUPPLIER_AUDIT_INCOMPLETE',409);
+      a.status=x.status;if(x.status==='submitted')a.submittedAt=new Date();
+    }
     a.version+=1;await a.save({session});await append(session,a,actor,'supplier_audit.updated',from,a.status,Object.fromEntries([...allowed,'status'].filter(k=>x[k]!==undefined).map(k=>[k,true])));result=a;
   });return result;}finally{await session.endSession();}
 }
