@@ -1,0 +1,12 @@
+'use strict';
+const express = require('express');
+const controller = require('../controllers/fmea.controller');
+const { authenticate, requirePasswordChange } = require('../middlewares/authorize');
+const router = express.Router();
+router.use(authenticate, requirePasswordChange);
+router.post('/', controller.create);
+router.get('/', controller.list);
+router.patch('/:fmeaId', controller.update);
+router.post('/:fmeaId/approve', controller.approve);
+router.get('/:fmeaId/history', controller.history);
+module.exports = router;
