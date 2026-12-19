@@ -1,4 +1,3 @@
-// Full replacement: supplier audit service
 'use strict';
 const mongoose=require('mongoose');
 const Supplier=require('./supplier.model');
@@ -14,19 +13,18 @@ async function requirePermit(actor,action,org,site){
  if(isAdmin(actor))return;
  if(!await evaluatePrincipal(actor,'supplier_audits',action,{organizationId:org,siteId:site}))throw fail('FORBIDDEN',403);
 }
-async function assertActiveUsers(ids,organizationId,siteId){
+async function assertActiveUsers(ids,organizationId,siteId,{actorId=null,actorIsSystemAdmin=false,action='read'}={}){
  const normalized=[...new Set((ids||[]).map(String))];
  if(normalized.length>20||normalized.some(id=>!mongoose.isValidObjectId(id)))throw fail('SUPPLIER_AUDIT_TEAM_INVALID',422);
  if(!normalized.length)return;
- const users=await User.find({_id:{$in:normalized},status:'active'}).select('_id organizationId roleAssignments').lean();
+ const users=await User.find({_id:{$in:normalized},status:'active'}).select('_id role status organizationId roleAssignments').lean();
  if(users.length!==normalized.length)throw fail('SUPPLIER_AUDIT_TEAM_INVALID',422);
  for(const user of users){
-  const eligible=(user.roleAssignments||[]).some(a=>a.status==='active'&&(
-   a.scopeType==='global'||
-   (a.scopeType==='organization'&&same(a.organizationId,organizationId))||
-   (a.scopeType==='site'&&same(a.organizationId,organizationId)&&same(a.siteId,siteId))
-  ));
-  if(!eligible)throw fail('SUPPLIER_AUDIT_TEAM_SCOPE_INVALID',403);
+  // The authenticated actor has already passed the operation-specific permission check.
+  if(actorId&&same(user._id,actorId))continue;
+  if(actorIsSystemAdmin&&user.role==='system_admin')continue;
+  const allowed=await evaluatePrincipal(user,'supplier_audits',action,{organizationId,siteId});
+  if(!allowed)throw fail('SUPPLIER_AUDIT_TEAM_SCOPE_INVALID',403);
  }
 }
 async function append(session,a,actor,eventType,from,to,changes){
@@ -48,7 +46,7 @@ async function create(x,actor){
  const plannedAt=new Date(x.plannedAt);
  if(!x.plannedAt||Number.isNaN(plannedAt.getTime()))throw fail('SUPPLIER_AUDIT_DATE_INVALID');
  const lead=x.leadAuditorId||actor._id,ids=[lead,...(Array.isArray(x.teamIds)?x.teamIds:[])];
- await assertActiveUsers(ids,supplier.organizationId,site._id);
+ await assertActiveUsers(ids,supplier.organizationId,site._id,{actorId:actor._id,actorIsSystemAdmin:isAdmin(actor),action:'read'});
  const session=await mongoose.startSession();let result;
  try{await session.withTransaction(async()=>{
   const number=`SA-${plannedAt.getUTCFullYear()}-${new mongoose.Types.ObjectId().toString().slice(-8).toUpperCase()}`;
@@ -69,7 +67,7 @@ async function update(id,x,actor){
   for(const k of Object.keys(x))if(!['expectedVersion','status',...allowed].includes(k))throw fail('SUPPLIER_AUDIT_FIELD_NOT_ALLOWED');
   if(x.teamIds!==undefined){
    if(!Array.isArray(x.teamIds))throw fail('SUPPLIER_AUDIT_TEAM_INVALID');
-   await assertActiveUsers(x.teamIds,a.organizationId,a.siteId);
+   await assertActiveUsers(x.teamIds,a.organizationId,a.siteId,{actorId:actor._id,actorIsSystemAdmin:isAdmin(actor),action:'read'});
    if(x.teamIds.some(v=>same(v,a.leadAuditorId)))throw fail('SUPPLIER_AUDIT_TEAM_INVALID');
    a.teamIds=[...new Set(x.teamIds.map(String))];
   }
@@ -77,7 +75,7 @@ async function update(id,x,actor){
    if(k==='plannedAt'){const d=new Date(x[k]);if(Number.isNaN(d.getTime()))throw fail('SUPPLIER_AUDIT_DATE_INVALID');a.plannedAt=d;}
    else if(k==='findings'){
     if(!Array.isArray(x[k])||x[k].length>100)throw fail('SUPPLIER_AUDIT_FINDINGS_INVALID');
-    const owners=x[k].map(f=>f?.ownerId).filter(Boolean);if(owners.length)await assertActiveUsers(owners,a.organizationId,a.siteId);
+    const owners=x[k].map(f=>f?.ownerId).filter(Boolean);if(owners.length)await assertActiveUsers(owners,a.organizationId,a.siteId,{actorId:actor._id,actorIsSystemAdmin:isAdmin(actor),action:'update'});
     a.findings=x[k].map(f=>{
      if(!f||typeof f.title!=='string'||!f.title.trim()||f.title.length>180||typeof f.description!=='string'||!f.description.trim()||f.description.length>3000||!['observation','minor','major','critical'].includes(f.severity))throw fail('SUPPLIER_AUDIT_FINDING_INVALID');
      const dueDate=f.dueDate?new Date(f.dueDate):null;if(dueDate&&Number.isNaN(dueDate.getTime()))throw fail('SUPPLIER_AUDIT_FINDING_DATE_INVALID');
@@ -109,11 +107,15 @@ async function approve(id,x,actor){
  });return result;}finally{await session.endSession();}
 }
 async function list({actor,siteId,supplierId,organizationId,limit=50}={}){
- const admin=isAdmin(actor),org=organizationId||(admin?null:actor.organizationId);
+ const admin=isAdmin(actor);
+ const requestedOrg=organizationId||null;
+ if(requestedOrg&&!mongoose.isValidObjectId(requestedOrg))throw fail('SUPPLIER_AUDIT_SCOPE_INVALID');
+ if(!admin&&requestedOrg&&!same(requestedOrg,actor.organizationId))throw fail('SUPPLIER_AUDIT_SCOPE_FORBIDDEN',403);
+ const org=admin?requestedOrg:actor.organizationId;
  if(!admin&&!mongoose.isValidObjectId(siteId))throw fail('SUPPLIER_AUDIT_SITE_REQUIRED');
  if(admin&&!org&&!siteId)throw fail('SUPPLIER_AUDIT_SCOPE_REQUIRED');
  const q={};
- if(org){if(!mongoose.isValidObjectId(org))throw fail('SUPPLIER_AUDIT_SCOPE_INVALID');q.organizationId=org;}
+ if(org)q.organizationId=org;
  if(siteId){if(!mongoose.isValidObjectId(siteId))throw fail('SUPPLIER_AUDIT_SITE_INVALID');q.siteId=siteId;}
  if(!admin){const site=await Site.findOne({_id:siteId,status:'active',organizationId:actor.organizationId}).lean();if(!site)throw fail('SUPPLIER_AUDIT_SCOPE_FORBIDDEN',403);}
  await requirePermit(actor,'read',q.organizationId||actor.organizationId,q.siteId);
