@@ -31,7 +31,7 @@ async function create(input, user, request) {
   const purchaseDate = new Date(input.purchaseDate), warrantyStartAt = new Date(input.warrantyStartAt), warrantyEndAt = new Date(input.warrantyEndAt);
   const mileage = Number(input.mileageAtClaim);
   if ([purchaseDate, warrantyStartAt, warrantyEndAt].some(d => Number.isNaN(d.getTime())) ||
-      warrantyStartAt > warrantyEndAt || purchaseDate > warrantyEndAt ||
+      purchaseDate > new Date() || warrantyStartAt > warrantyEndAt || purchaseDate > warrantyEndAt ||
       !Number.isFinite(mileage) || mileage < 0 ||
       (input.mileageLimit != null && (!Number.isFinite(Number(input.mileageLimit)) || Number(input.mileageLimit) < 0)) ||
       typeof input.customerName !== 'string' || !input.customerName.trim() ||
@@ -83,10 +83,13 @@ async function transition({ id, input, user, request, action }) {
   if (action === 'triage') {
     if (!['accepted','rejected','under_review'].includes(input.decision)) throw fail('WARRANTY_TRIAGE_INVALID');
     if (input.decision === 'rejected' && !String(input.rejectionReason || '').trim()) throw fail('WARRANTY_REJECTION_REASON_REQUIRED');
+    if (input.decision === 'accepted' && claim.eligibility !== 'eligible') {
+      throw fail('WARRANTY_NOT_ELIGIBLE_FOR_ACCEPTANCE', 409);
+    }
     update.status = input.decision;
     update.triageNote = String(input.note || '').trim().slice(0,2000);
     update.rejectionReason = input.decision === 'rejected' ? String(input.rejectionReason).trim().slice(0,1000) : '';
-    update.eligibility = input.decision === 'accepted' ? (claim.eligibility === 'pending' ? 'manual_review' : claim.eligibility) : claim.eligibility;
+    update.eligibility = claim.eligibility;
   } else if (action === 'authorize_repair') {
     if (claim.status !== 'accepted') throw fail('WARRANTY_REPAIR_REQUIRES_ACCEPTED_CLAIM', 409);
     const parts = Number(input.partsCost || 0), labor = Number(input.laborCost || 0);
