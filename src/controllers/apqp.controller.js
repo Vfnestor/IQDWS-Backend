@@ -1,15 +1,18 @@
 'use strict';
-const s=require('../modules/apqp/apqp.service');
-const wrap=fn=>(req,res,next)=>Promise.resolve(fn(req,res)).catch(next);
-module.exports={
- createProject:wrap(async(q,r)=>r.status(201).json({project:await s.createProject(q.body||{},q.auth.user)})),
- listProjects:wrap(async(q,r)=>r.json({items:await s.listProjects({actor:q.auth.user,siteId:q.query.siteId,limit:q.query.limit})})),
- updateProject:wrap(async(q,r)=>r.json({project:await s.updateProject(q.params.id,q.body||{},q.auth.user)})),
- createPpap:wrap(async(q,r)=>r.status(201).json({submission:await s.createPpap(q.body||{},q.auth.user)})),
- listPpap:wrap(async(q,r)=>r.json({items:await s.listPpap({actor:q.auth.user,siteId:q.query.siteId,limit:q.query.limit})})),
- reviewPpap:wrap(async(q,r)=>r.json({submission:await s.reviewPpap(q.params.id,q.body||{},q.auth.user)})),
- createEcr:wrap(async(q,r)=>r.status(201).json({change:await s.createEcr(q.body||{},q.auth.user)})),
- listEcr:wrap(async(q,r)=>r.json({items:await s.listEcr({actor:q.auth.user,siteId:q.query.siteId,limit:q.query.limit})})),
- decideEcr:wrap(async(q,r)=>r.json({change:await s.decideEcr(q.params.id,q.body||{},q.auth.user)})),
- history:wrap(async(q,r)=>r.json({items:await s.history(q.params.id,{actor:q.auth.user})}))
+const service = require('../modules/apqp/apqp.service');
+const wrap = fn => (req, res, next) => Promise.resolve(fn(req, res)).catch(next);
+module.exports = {
+  createProject: wrap(async (req, res) => res.status(201).json({ project: await service.createProject(req.body || {}, req.auth.user) })),
+  listProjects: wrap(async (req, res) => res.json({ items: await service.listProjects({ actor: req.auth.user, siteId: req.query.siteId, limit: req.query.limit }) })),
+  updateProject: wrap(async (req, res) => res.json({ project: await service.updateProject(req.params.id, req.body || {}, req.auth.user) })),
+  reviewGate: wrap(async (req, res) => res.json({ project: await service.reviewGate(req.params.id, req.body || {}, req.auth.user) })),
+  createPpap: wrap(async (req, res) => res.status(201).json({ submission: await service.createPpap(req.body || {}, req.auth.user) })),
+  listPpap: wrap(async (req, res) => res.json({ items: await service.listPpap({ actor: req.auth.user, siteId: req.query.siteId, limit: req.query.limit }) })),
+  submitPpap: wrap(async (req, res) => res.json({ submission: await service.submitPpap(req.params.id, req.body || {}, req.auth.user) })),
+  reviewPpap: wrap(async (req, res) => res.json({ submission: await service.reviewPpap(req.params.id, req.body || {}, req.auth.user) })),
+  createEcr: wrap(async (req, res) => res.status(201).json({ change: await service.createEcr(req.body || {}, req.auth.user) })),
+  listEcr: wrap(async (req, res) => res.json({ items: await service.listEcr({ actor: req.auth.user, siteId: req.query.siteId, limit: req.query.limit }) })),
+  submitEcr: wrap(async (req, res) => res.json({ change: await service.submitEcr(req.params.id, req.body || {}, req.auth.user) })),
+  decideEcr: wrap(async (req, res) => res.json({ change: await service.decideEcr(req.params.id, req.body || {}, req.auth.user) })),
+  history: wrap(async (req, res) => res.json({ items: await service.history(req.params.id, req.params.type || 'apqp', { actor: req.auth.user }) }))
 };
