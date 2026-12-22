@@ -39,3 +39,17 @@ test('ECR has explicit implementation and independent effectiveness verification
 test('typed aggregate history route remains available', () => {
   assert.match(routes, /:type\/:id\/history/);
 });
+
+test('all PPAP and ECR state transitions require a positive expectedVersion', () => {
+  for (const fn of ['submitPpap', 'reviewPpap', 'submitEcr', 'decideEcr']) {
+    const start = service.indexOf(`async function ${fn}(`);
+    assert.notEqual(start, -1, `${fn} exists`);
+    const next = service.indexOf('\nasync function ', start + 1);
+    const body = service.slice(start, next === -1 ? service.length : next);
+    assert.ok(body.includes('Number.isInteger(input.expectedVersion)'), `${fn} validates expectedVersion`);
+    assert.ok(body.includes('input.expectedVersion < 1'), `${fn} rejects non-positive versions`);
+  }
+});
+test('PPAP product must match its APQP project', () => {
+  assert.match(service, /PPAP_PRODUCT_MISMATCH/);
+});
