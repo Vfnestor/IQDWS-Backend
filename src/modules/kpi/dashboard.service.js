@@ -69,6 +69,7 @@ async function resolveScope(actor, filters) {
   return { global: false, organizationWideIds: selectedOrgWide, siteIds: selectedSites, allOrganizationIds: selectedAllOrgs };
 }
 async function getOverview({ actor, from, to, organizationId, siteId } = {}) {
+  if (actor?.role !== 'system_admin' && Array.isArray(actor?.moduleAccess) && !actor.moduleAccess.includes('dashboard')) throw fail('DASHBOARD_PERMISSION_FORBIDDEN', 403);
   const { start, end } = validateDateRange(from, to);
   if (actor?.role !== 'system_admin') {
     const activeAssignments = (actor?.roleAssignments || []).filter(a => a.status === 'active');
