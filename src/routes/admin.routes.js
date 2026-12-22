@@ -2,6 +2,7 @@
 const express = require('express');
 const controller = require('../controllers/admin.controller');
 const dashboardController = require('../controllers/dashboard.controller');
+const usersController = require('../controllers/admin-users.controller');
 const { authenticate, requirePasswordChange } = require('../middlewares/authorize');
 const router = express.Router();
 router.use(authenticate, requirePasswordChange, (req, res, next) => {
@@ -15,6 +16,11 @@ router.put('/settings/:key', controller.updateSetting);
 router.put('/theme', controller.updateTheme);
 router.get('/audit', controller.audit);
 router.get('/dashboard', dashboardController.overview);
+router.get('/users', usersController.users);
+router.get('/roles', usersController.roles);
+router.get('/module-catalog', usersController.modules);
+router.put('/users/:userId/modules', usersController.updateModules);
+router.put('/users/:userId/role', usersController.replaceRole);
 router.post('/kpis', dashboardController.createDefinition);
 router.post('/kpis/observations', dashboardController.recordObservation);
 module.exports = router;
