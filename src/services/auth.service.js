@@ -12,6 +12,7 @@ function publicUser(user) {
     id: String(user._id), email: user.email, role: user.role, status: user.status,
     organizationId: user.organizationId ? String(user.organizationId) : null,
     siteIds: (user.siteIds || []).map(String),
+    moduleAccess: Array.isArray(user.moduleAccess) ? [...user.moduleAccess] : null,
     roleAssignments: (user.roleAssignments || []).filter(a => a.status === 'active').map(a => ({
       roleId: String(a.roleId), scopeType: a.scopeType,
       organizationId: a.organizationId ? String(a.organizationId) : null,
