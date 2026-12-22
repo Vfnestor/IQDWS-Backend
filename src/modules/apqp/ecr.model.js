@@ -14,6 +14,14 @@ const schema = new mongoose.Schema({
   createdBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, immutable: true },
   reviewerId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
   decisionComment: { type: String, default: '', maxlength: 3000 },
+  implementedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+  implementedAt: { type: Date, default: null },
+  implementationEvidence: { type: String, default: '', maxlength: 3000 },
+  implementationComment: { type: String, default: '', maxlength: 3000 },
+  verifiedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+  verifiedAt: { type: Date, default: null },
+  verificationEvidence: { type: String, default: '', maxlength: 3000 },
+  verificationComment: { type: String, default: '', maxlength: 3000 },
   version: { type: Number, default: 1, min: 1 }
 }, { timestamps: true, versionKey: false });
 schema.index({ organizationId: 1, siteId: 1, status: 1, updatedAt: -1 });
