@@ -23,7 +23,9 @@ const userSchema = new mongoose.Schema({
   lastLoginAt: { type: Date, default: null },
   organizationId: { type: mongoose.Schema.Types.ObjectId, ref: 'Organization', default: null, index: true },
   siteIds: [{ type: mongoose.Schema.Types.ObjectId, ref: 'Site' }],
-  roleAssignments: { type: [roleAssignmentSchema], default: [] }
+  roleAssignments: { type: [roleAssignmentSchema], default: [] },
+  // null = legacy role-derived module access; [] = explicitly no Desktop modules.
+  moduleAccess: { type: [String], default: null, validate: { validator: values => values == null || values.every(v => /^[a-z][a-z0-9_-]{1,39}$/.test(v)), message: 'MODULE_ACCESS_INVALID' } }
 }, { timestamps: true, versionKey: false });
 
 userSchema.index({ organizationId: 1, email: 1 }, { unique: false });
