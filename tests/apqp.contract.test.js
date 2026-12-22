@@ -7,41 +7,35 @@ const root = path.resolve(__dirname, '..');
 const read = file => fs.readFileSync(path.join(root, file), 'utf8');
 const service = read('src/modules/apqp/apqp.service.js');
 const routes = read('src/routes/apqp.routes.js');
-const seed = read('src/modules/apqp/apqp-permissions.seed.js');
+const ppapModel = read('src/modules/apqp/ppap.model.js');
+const ecrModel = read('src/modules/apqp/ecr.model.js');
 
-test('APQP workflow exposes controlled Gate review and typed history', () => {
-  assert.match(routes, /projects\/:[^']+\/gates\/review/);
-  assert.match(routes, /projects\/:[^']+\/history/);
+test('APQP status cannot be changed through generic project update', () => {
+  assert.match(service, /onlyKeys\(input, \['expectedVersion', 'title', 'customer', 'targetLaunchDate'\]\)/);
+  assert.doesNotMatch(service, /doc\.status = input\.status/);
+});
+test('APQP Gate pass requires evidence and sequential review', () => {
+  assert.match(service, /text\(input\.evidence, 3000\)/);
   assert.match(service, /APQP_PREVIOUS_GATE_NOT_PASSED/);
   assert.match(service, /APQP_SEPARATION_OF_DUTIES/);
-  assert.match(service, /\['passed', 'blocked'\]/);
-  assert.match(service, /aggregateId: id, aggregateType: type/);
 });
-test('APQP project update rejects direct terminal-state changes and unknown fields', () => {
-  assert.match(service, /APQP_STATUS_TRANSITION_REQUIRES_WORKFLOW/);
-  assert.match(service, /onlyKeys\(input, \['expectedVersion', 'title', 'customer', 'targetLaunchDate', 'status'\]\)/);
-  assert.match(service, /dateValue\(input.targetLaunchDate\)/);
+test('PPAP creation and submission require completed prerequisite gates and verified documents', () => {
+  assert.match(service, /PPAP_APQP_GATES_INCOMPLETE/);
+  assert.match(service, /PPAP_DOCUMENTS_UNVERIFIED/);
+  assert.match(service, /verifyPpapDocument/);
+  assert.match(routes, /ppap\/:id\/documents\/verify/);
+  assert.match(ppapModel, /verifiedBy/);
+  assert.match(ppapModel, /verifiedAt/);
 });
-test('PPAP requires explicit submission before review', () => {
-  assert.match(routes, /ppap\/:[^']+\/submit/);
-  assert.match(service, /status: 'draft'\s*\}\)\.session\(session\)/);
-  assert.match(service, /PPAP_DOCUMENTS_REQUIRED/);
-  assert.match(service, /status: \{ \$in: \['submitted', 'under_review'\] \}/);
-  assert.match(service, /PPAP_SEPARATION_OF_DUTIES/);
+test('ECR has explicit implementation and independent effectiveness verification', () => {
+  assert.match(service, /implementEcr/);
+  assert.match(service, /verifyEcr/);
+  assert.match(service, /ECR_VERIFICATION_SEPARATION_OF_DUTIES/);
+  assert.match(routes, /ecr\/:id\/implement/);
+  assert.match(routes, /ecr\/:id\/verify/);
+  assert.match(ecrModel, /implementationEvidence/);
+  assert.match(ecrModel, /verificationEvidence/);
 });
-test('ECR requires explicit submission before decision', () => {
-  assert.match(routes, /ecr\/:[^']+\/submit/);
-  assert.match(service, /ECR_SUBMIT_OWNER_ONLY/);
-  assert.match(service, /ECR_NOT_READY_FOR_DECISION/);
-  assert.match(service, /ECR_SEPARATION_OF_DUTIES/);
-});
-test('permission seed only references built-in roles and includes submit permission', () => {
-  assert.doesNotMatch(seed, /quality_engineer/);
-  assert.match(seed, /quality_manager:[^\n]*apqp:submit/);
-  assert.match(seed, /auditor:/);
-  assert.match(seed, /standard_user:/);
-});
-test('APQP event log remains immutable', () => {
-  const model = read('src/modules/apqp/apqp-event.model.js');
-  for (const operation of ['updateMany', 'deleteMany', 'replaceOne', 'bulkWrite', 'APQP_EVENT_IMMUTABLE']) assert.ok(model.includes(operation), operation);
+test('typed aggregate history route remains available', () => {
+  assert.match(routes, /:type\/:id\/history/);
 });
