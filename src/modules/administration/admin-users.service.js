@@ -89,12 +89,21 @@ async function replaceRole({ userId, roleId, scopeType, siteId, actor, request }
   }));
   const assignment = { roleId: role._id, scopeType, organizationId: target.organizationId,
     siteId: scopedSite?._id || null, status: 'active', grantedBy: actor._id, grantedAt: new Date() };
+  // Revoke only the active assignment at the exact same scope; preserve assignments
+  // for other sites and organization scopes so a local role change cannot erase them.
+  const nextAssignments = (target.roleAssignments || []).map(existing => {
+    const sameScope = existing.status === 'active' && existing.scopeType === scopeType &&
+      String(existing.organizationId || '') === String(target.organizationId || '') &&
+      (scopeType !== 'site' || String(existing.siteId || '') === String(scopedSite?._id || ''));
+    return sameScope ? { ...existing.toObject?.() || existing, status: 'revoked' } : existing;
+  });
+  nextAssignments.push(assignment);
   const session = await mongoose.startSession(); let updated;
   try {
     await session.withTransaction(async () => {
       updated = await User.findOneAndUpdate(
         { _id: target._id, updatedAt: target.updatedAt, role: 'user' },
-        { $set: { roleAssignments: [assignment] } }, { new: true, runValidators: true, session }
+        { $set: { roleAssignments: nextAssignments } }, { new: true, runValidators: true, session }
       ).populate('roleAssignments.roleId', 'code name');
       if (!updated) throw fail('USER_UPDATE_CONFLICT', 409);
       await AdminAudit.create([{ actorId: actor._id, action: 'user.role.updated', resource: 'user',
