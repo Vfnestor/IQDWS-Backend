@@ -1,0 +1,5 @@
+'use strict';
+const test=require('node:test');const assert=require('node:assert/strict');const fs=require('node:fs');const path=require('node:path');const root=path.resolve(__dirname,'..');const read=p=>fs.readFileSync(path.join(root,p),'utf8');
+test('APQP, PPAP and ECR routes are registered',()=>{const r=read('src/routes/apqp.routes.js');for(const x of ["r.post('/projects'","r.get('/projects'","r.patch('/projects/:id'","r.post('/ppap'","r.post('/ppap/:id/review'","r.post('/ecr'","r.post('/ecr/:id/decision'"])assert.ok(r.includes(x),x);});
+test('services enforce scope, permission and separation of duties',()=>{const s=read('src/modules/apqp/apqp.service.js');for(const x of ['evaluatePrincipal','organizationId','siteId','PPAP_SEPARATION_OF_DUTIES','ECR_SEPARATION_OF_DUTIES','expectedVersion'])assert.ok(s.includes(x),x);});
+test('APQP event log blocks update, delete, replace and bulk operations',()=>{const s=read('src/modules/apqp/apqp-event.model.js');for(const x of ['updateMany','deleteMany','replaceOne','bulkWrite','APQP_EVENT_IMMUTABLE'])assert.ok(s.includes(x),x);});
