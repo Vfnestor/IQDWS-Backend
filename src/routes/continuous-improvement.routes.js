@@ -1,0 +1,14 @@
+'use strict';
+const express = require('express');
+const controller = require('../controllers/continuous-improvement.controller');
+const { authenticate, requirePasswordChange } = require('../middlewares/authorize');
+const router = express.Router();
+router.use(authenticate, requirePasswordChange);
+router.post('/', controller.create);
+router.get('/', controller.list);
+router.post('/:id/review', controller.review);
+router.post('/:id/start', controller.start);
+router.post('/:id/complete', controller.complete);
+router.post('/:id/verify', controller.verify);
+router.get('/:id/history', controller.history);
+module.exports = router;

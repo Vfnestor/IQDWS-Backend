@@ -1,0 +1,14 @@
+'use strict';
+const express = require('express');
+const controller = require('../controllers/workforce.controller');
+const { authenticate, requirePasswordChange } = require('../middlewares/authorize');
+const router = express.Router();
+router.use(authenticate, requirePasswordChange);
+router.post('/', controller.create);
+router.get('/', controller.list);
+router.patch('/:employeeId', controller.update);
+router.post('/:employeeId/competencies', controller.competency);
+router.post('/:employeeId/training', controller.training);
+router.patch('/:employeeId/training/:trainingId/effectiveness', controller.assess);
+router.get('/:employeeId/history', controller.history);
+module.exports = router;
