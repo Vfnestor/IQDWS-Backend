@@ -1,15 +1,15 @@
 'use strict';
-
 const Role = require('./role.model');
-
 const RESOURCE_MODULE = Object.freeze({
-  defects: 'quality_line', ncr: 'ncr', quality_alerts: 'quality_alerts', goods_receiving: 'goods_receiving',
-  users: 'user_management', organizations: 'user_management', sites: 'user_management', suppliers: 'suppliers',
-  supplier_audits: 'supplier_audits', fmea: 'fmea', apqp: 'apqp',
-  ppap: 'ppap', ecr: 'ecr', warranty: 'warranty',
+  defects: 'quality_line', ncr: 'ncr',
+  quality_alerts: 'quality_alerts', goods_receiving: 'goods_receiving',
+  users: 'user_management', organizations: 'user_management', sites: 'user_management',
+  suppliers: 'suppliers', supplier_audits: 'supplier_audits',
+  fmea: 'fmea', apqp: 'apqp', ppap: 'apqp', ecr: 'apqp',
+  warranty: 'warranty', workforce: 'workforce',
+  continuous_improvement: 'continuous_improvement',
   dashboard: 'dashboard', kpi: 'dashboard'
 });
-
 function sameId(left, right) { return left != null && right != null && String(left) === String(right); }
 function scopeMatches(assignment, context = {}) {
   if (!assignment || assignment.status === 'revoked') return false;
@@ -23,9 +23,9 @@ function hasPermission(permissionCodes, resource, action) {
   return permissionCodes.includes(`${String(resource).toLowerCase()}:${String(action).toLowerCase()}`);
 }
 function moduleAllowed(principal, resource) {
-  if (!Array.isArray(principal.moduleAccess)) return true;
+  if (principal.moduleAccess == null) return true; // legacy role-derived access only
+  if (!Array.isArray(principal.moduleAccess)) return false;
   const moduleCode = RESOURCE_MODULE[String(resource).toLowerCase()];
-  // Unknown resources fail closed when explicit module access is configured.
   return Boolean(moduleCode && principal.moduleAccess.includes(moduleCode));
 }
 async function evaluatePrincipal(principal, resource, action, context = {}) {
@@ -46,4 +46,4 @@ async function evaluatePrincipal(principal, resource, action, context = {}) {
   }
   return false;
 }
-module.exports = { scopeMatches, hasPermission, moduleAllowed, evaluatePrincipal };
+module.exports = { RESOURCE_MODULE, scopeMatches, hasPermission, moduleAllowed, evaluatePrincipal };
