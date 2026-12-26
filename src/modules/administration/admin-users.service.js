@@ -5,8 +5,7 @@ const Role = require('../identity/role.model');
 const Site = require('../organization/site.model');
 const AdminAudit = require('./admin-audit.model');
 
-// Only Desktop modules with an operational navigation/workflow are assignable.
-// APQP, PPAP and ECR intentionally share the `apqp` authorization boundary.
+// Only operational Desktop modules are assignable. APQP, PPAP and ECR share one boundary.
 const MODULES = Object.freeze([
   { code: 'dashboard', label: 'داشبورد' },
   { code: 'quality_line', label: 'خط کیفیت / ثبت عیب' },
@@ -14,7 +13,9 @@ const MODULES = Object.freeze([
   { code: 'supplier_audits', label: 'ممیزی تأمین‌کنندگان' },
   { code: 'fmea', label: 'FMEA' },
   { code: 'apqp', label: 'APQP / PPAP / تغییر مهندسی (ECR)' },
-  { code: 'warranty', label: 'گارانتی و خدمات پس از فروش' }
+  { code: 'warranty', label: 'گارانتی و خدمات پس از فروش' },
+  { code: 'workforce', label: 'مدیریت نیروی انسانی و شایستگی‌ها' },
+  { code: 'continuous_improvement', label: 'بهبود مستمر (CI)' }
 ]);
 function fail(code, status = 400) { return Object.assign(new Error(code), { code, status }); }
 function safeUser(user) {
@@ -71,8 +72,7 @@ async function replaceRole({ userId, roleId, scopeType, siteId, actor, request }
   const target = await User.findById(userId);
   const role = await Role.findOne({ _id: roleId, status: 'active' });
   if (!target || target.role === 'system_admin' || !role) throw fail('USER_OR_ROLE_NOT_FOUND', 404);
-  if (!['global', 'organization', 'site'].includes(scopeType) || !role.scopeTypes.includes(scopeType))
-    throw fail('ROLE_SCOPE_UNSUPPORTED');
+  if (!['global', 'organization', 'site'].includes(scopeType) || !role.scopeTypes.includes(scopeType)) throw fail('ROLE_SCOPE_UNSUPPORTED');
   if (scopeType === 'global') throw fail('GLOBAL_ROLE_FORBIDDEN', 403);
   let scopedSite = null;
   if (scopeType === 'site') {
@@ -80,14 +80,10 @@ async function replaceRole({ userId, roleId, scopeType, siteId, actor, request }
     scopedSite = await Site.findOne({ _id: siteId, organizationId: target.organizationId, status: 'active' }).select('_id');
     if (!scopedSite || !(target.siteIds || []).some(x => String(x) === String(siteId))) throw fail('SITE_SCOPE_INVALID');
   }
-  const before = (target.roleAssignments || []).map(a => ({
-    roleId: String(a.roleId), scopeType: a.scopeType, organizationId: a.organizationId ? String(a.organizationId) : null,
-    siteId: a.siteId ? String(a.siteId) : null, status: a.status
-  }));
+  const before = (target.roleAssignments || []).map(a => ({ roleId: String(a.roleId), scopeType: a.scopeType,
+    organizationId: a.organizationId ? String(a.organizationId) : null, siteId: a.siteId ? String(a.siteId) : null, status: a.status }));
   const assignment = { roleId: role._id, scopeType, organizationId: target.organizationId,
     siteId: scopedSite?._id || null, status: 'active', grantedBy: actor._id, grantedAt: new Date() };
-  // Revoke only the active assignment at the exact same scope; preserve assignments
-  // for other sites and organization scopes so a local role change cannot erase them.
   const nextAssignments = (target.roleAssignments || []).map(existing => {
     const sameScope = existing.status === 'active' && existing.scopeType === scopeType &&
       String(existing.organizationId || '') === String(target.organizationId || '') &&
@@ -98,10 +94,9 @@ async function replaceRole({ userId, roleId, scopeType, siteId, actor, request }
   const session = await mongoose.startSession(); let updated;
   try {
     await session.withTransaction(async () => {
-      updated = await User.findOneAndUpdate(
-        { _id: target._id, updatedAt: target.updatedAt, role: 'user' },
-        { $set: { roleAssignments: nextAssignments } }, { new: true, runValidators: true, session }
-      ).populate('roleAssignments.roleId', 'code name');
+      updated = await User.findOneAndUpdate({ _id: target._id, updatedAt: target.updatedAt, role: 'user' },
+        { $set: { roleAssignments: nextAssignments } }, { new: true, runValidators: true, session })
+        .populate('roleAssignments.roleId', 'code name');
       if (!updated) throw fail('USER_UPDATE_CONFLICT', 409);
       await AdminAudit.create([{ actorId: actor._id, action: 'user.role.updated', resource: 'user',
         resourceId: String(target._id), before: { roleAssignments: before },
