@@ -9,8 +9,6 @@ const MODULES = Object.freeze([
   { code: 'dashboard', label: 'داشبورد' },
   { code: 'user_management', label: 'مدیریت کاربران در نسخه دسکتاپ' },
   { code: 'quality_line', label: 'خط کیفیت / ثبت عیب' },
-  { code: 'quality_alerts', label: 'هشدارهای کیفیت' },
-  { code: 'goods_receiving', label: 'دریافت کالا' },
   { code: 'ncr', label: 'عدم انطباق (NCR)' },
   { code: 'suppliers', label: 'تأمین‌کنندگان' },
   { code: 'supplier_audits', label: 'ممیزی تأمین‌کنندگان' },
