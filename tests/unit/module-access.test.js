@@ -37,3 +37,9 @@ test('permission matching is exact by resource and action', () => {
   assert.equal(hasPermission(['warranty:read'], 'warranty', 'read'), true);
   assert.equal(hasPermission(['warranty:read'], 'warranty', 'complete_repair'), false);
 });
+
+test('the combined APQP, PPAP and ECR Desktop area is gated by the apqp module grant', () => {
+  assert.equal(moduleAllowed({ moduleAccess: ['apqp'] }, 'apqp'), true);
+  assert.equal(moduleAllowed({ moduleAccess: ['ppap'] }, 'apqp'), false);
+  assert.equal(moduleAllowed({ moduleAccess: ['ecr'] }, 'apqp'), false);
+});
