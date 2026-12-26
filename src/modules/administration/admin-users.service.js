@@ -5,17 +5,15 @@ const Role = require('../identity/role.model');
 const Site = require('../organization/site.model');
 const AdminAudit = require('./admin-audit.model');
 
+// Only Desktop modules with an operational navigation/workflow are assignable.
+// APQP, PPAP and ECR intentionally share the `apqp` authorization boundary.
 const MODULES = Object.freeze([
   { code: 'dashboard', label: 'داشبورد' },
-  { code: 'user_management', label: 'مدیریت کاربران در نسخه دسکتاپ' },
   { code: 'quality_line', label: 'خط کیفیت / ثبت عیب' },
   { code: 'ncr', label: 'عدم انطباق (NCR)' },
-  { code: 'suppliers', label: 'تأمین‌کنندگان' },
   { code: 'supplier_audits', label: 'ممیزی تأمین‌کنندگان' },
   { code: 'fmea', label: 'FMEA' },
-  { code: 'apqp', label: 'APQP' },
-  { code: 'ppap', label: 'PPAP' },
-  { code: 'ecr', label: 'مدیریت تغییر (ECR)' },
+  { code: 'apqp', label: 'APQP / PPAP / تغییر مهندسی (ECR)' },
   { code: 'warranty', label: 'گارانتی و خدمات پس از فروش' }
 ]);
 function fail(code, status = 400) { return Object.assign(new Error(code), { code, status }); }
@@ -28,7 +26,8 @@ function safeUser(user) {
       id: String(a._id), roleId: String(a.roleId?._id || a.roleId),
       roleCode: a.roleId?.code || null, roleName: a.roleId?.name || null,
       scopeType: a.scopeType, organizationId: a.organizationId ? String(a.organizationId) : null,
-      siteId: a.siteId ? String(a.siteId) : null, status: a.status
+      siteId: a.siteId ? String(a.siteId) : null, status: a.status,
+      grantedAt: a.grantedAt || null, grantedBy: a.grantedBy ? String(a.grantedBy) : null
     })) };
 }
 async function listUsers() {
