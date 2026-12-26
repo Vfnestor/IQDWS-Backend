@@ -2,7 +2,14 @@
 const Permission = require('../identity/permission.model');
 const Role = require('../identity/role.model');
 const GRANTS = {
-  quality_manager: ['continuous_improvement:create', 'continuous_improvement:read', 'continuous_improvement:update', 'continuous_improvement:review', 'continuous_improvement:verify'],
+  quality_manager: [
+    'continuous_improvement:create',
+    'continuous_improvement:read',
+    'continuous_improvement:update',
+    'continuous_improvement:review',
+    'continuous_improvement:complete',
+    'continuous_improvement:verify'
+  ],
   auditor: ['continuous_improvement:read'],
   standard_user: ['continuous_improvement:create', 'continuous_improvement:read']
 };
