@@ -29,6 +29,12 @@ router.get('/sync-operations', async (req, res, next) => {
 });
 router.post('/sync-operations/:operationId/resolve', async (req, res, next) => {
   try { return res.json(await syncService.resolve(req.params.operationId, req.body || {}, req.auth.user, req)); }
-  catch (error) { return next(error); }
+  catch (error) {
+    // The global handler reports every 5xx as INTERNAL_ERROR, so this code is returned here.
+    if (error.code === 'SYNC_TRANSACTIONS_UNAVAILABLE') {
+      return res.status(503).json({ error: { code: error.code, message: 'MongoDB transactions are unavailable; a replica set is required' } });
+    }
+    return next(error);
+  }
 });
 module.exports = router;
