@@ -14,18 +14,7 @@ jobs:
   phase12-tests:
     name: Unit and Integration Tests
     runs-on: ubuntu-latest
-
-    services:
-      mongodb:
-        image: mongo:7.0
-        ports:
-          - 27017:27017
-        options: >-
-          --health-cmd "mongosh --quiet --eval 'db.adminCommand({ ping: 1 }).ok'"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 10
-        command: ["mongod", "--replSet", "rs0", "--bind_ip_all"]
+    timeout-minutes: 15
 
     steps:
       - name: Checkout repository
@@ -35,41 +24,55 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 20
-          cache: npm
 
       - name: Install dependencies
         run: npm install
 
-      - name: Initialize MongoDB Replica Set
+      - name: Start MongoDB Replica Set
         run: |
-          mongosh "mongodb://127.0.0.1:27017/admin" --quiet --eval '
-            try {
-              rs.initiate({
-                _id: "rs0",
-                members: [
-                  { _id: 0, host: "127.0.0.1:27017" }
-                ]
-              });
-            } catch (error) {
-              if (!String(error).includes("already initialized")) {
-                throw error;
-              }
-            }
-          '
+          docker run -d \
+            --name mongodb \
+            -p 27017:27017 \
+            mongo:7.0 \
+            mongod --replSet rs0 --bind_ip_all
 
-      - name: Wait for MongoDB Primary
+      - name: Wait for MongoDB
         run: |
           for i in {1..30}; do
-            if mongosh "mongodb://127.0.0.1:27017/admin?replicaSet=rs0" \
-              --quiet --eval 'quit(db.hello().isWritablePrimary ? 0 : 1)'; then
-              echo "MongoDB Replica Set is PRIMARY"
+            if docker exec mongodb mongosh \
+              --quiet --eval 'db.adminCommand({ ping: 1 }).ok'; then
+              echo "MongoDB is ready"
               exit 0
             fi
-            echo "Waiting for MongoDB Replica Set..."
             sleep 2
           done
 
-          echo "MongoDB did not become PRIMARY"
+          echo "MongoDB startup failed"
+          exit 1
+
+      - name: Initialize Replica Set
+        run: |
+          docker exec mongodb mongosh --quiet --eval '
+            rs.initiate({
+              _id: "rs0",
+              members: [
+                { _id: 0, host: "127.0.0.1:27017" }
+              ]
+            })
+          '
+
+      - name: Wait for Replica Set Primary
+        run: |
+          for i in {1..30}; do
+            if docker exec mongodb mongosh \
+              --quiet --eval 'quit(db.hello().isWritablePrimary ? 0 : 1)'; then
+              echo "Replica Set is PRIMARY"
+              exit 0
+            fi
+            sleep 2
+          done
+
+          echo "Replica Set did not become PRIMARY"
           exit 1
 
       - name: Run Unit Tests
