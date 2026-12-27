@@ -6,7 +6,8 @@ const authRoutes = require('./routes/auth.routes'), userRoutes = require('./rout
   defectRoutes = require('./routes/defect.routes'), supplierRoutes = require('./routes/supplier.routes'),
   fmeaRoutes = require('./routes/fmea.routes'), apqpRoutes = require('./routes/apqp.routes'),
   warrantyRoutes = require('./routes/warranty.routes'), workforceRoutes = require('./routes/workforce.routes'),
-  ciRoutes = require('./routes/continuous-improvement.routes');
+  ciRoutes = require('./routes/continuous-improvement.routes'),
+  syncRoutes = require('./routes/sync.routes'), SyncOperation = require('./modules/sync/sync-operation.model');
 const identityService = require('./modules/identity/identity.service'),
   defectPermissionSeed = require('./modules/defects/defect-permissions.seed'),
   supplierPermissionSeed = require('./modules/suppliers/supplier-permissions.seed'),
@@ -49,6 +50,7 @@ app.use('/api/v1/apqp', apqpRoutes);
 app.use('/api/v1/warranty', warrantyRoutes);
 app.use('/api/v1/workforce', workforceRoutes);
 app.use('/api/v1/continuous-improvement', ciRoutes);
+app.use('/api/v1/sync', syncRoutes);
 app.use('/api/v1', userRoutes);
 app.use((_q, res) => res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Resource not found' } }));
 app.use((error, _q, res, _next) => {
@@ -59,6 +61,8 @@ app.use((error, _q, res, _next) => {
 async function start() {
   const config = loadConfig();
   await mongoose.connect(process.env.MONGODB_URI, { serverSelectionTimeoutMS: 10000 });
+  // The unique index is the concurrency guarantee; it must exist before serving.
+  await SyncOperation.init();
   await identityService.ensureBuiltInAccessControl();
   await defectPermissionSeed.ensureDefectPermissions();
   await supplierPermissionSeed.ensureSupplierPermissions();
