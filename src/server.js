@@ -54,9 +54,11 @@ app.use('/api/v1/sync', syncRoutes);
 app.use('/api/v1', userRoutes);
 app.use((_q, res) => res.status(404).json({ error: { code: 'NOT_FOUND', message: 'Resource not found' } }));
 app.use((error, _q, res, _next) => {
-  const status = Number.isInteger(error.status) && error.status >= 400 && error.status < 500 ? error.status : 500;
+  const status = Number.isInteger(error.status) && error.status >= 400 && error.status <= 599 ? error.status : 500;
+  // Server-side failures keep their status, but their internal message is never exposed.
   const code = status === 500 ? 'INTERNAL_ERROR' : (error.code || 'REQUEST_ERROR');
-  res.status(status).json({ error: { code, message: status === 500 ? 'Internal server error' : (error.message || 'Request failed') } });
+  const message = status === 500 ? 'Internal server error' : status > 500 ? 'Service unavailable' : (error.message || 'Request failed');
+  res.status(status).json({ error: { code, message } });
 });
 async function start() {
   const config = loadConfig();
