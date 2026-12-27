@@ -1,0 +1,81 @@
+
+name: Phase 12 Validation
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  phase12-tests:
+    name: Unit and Integration Tests
+    runs-on: ubuntu-latest
+
+    services:
+      mongodb:
+        image: mongo:7.0
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.adminCommand({ ping: 1 }).ok'"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+        command: ["mongod", "--replSet", "rs0", "--bind_ip_all"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Initialize MongoDB Replica Set
+        run: |
+          mongosh "mongodb://127.0.0.1:27017/admin" --quiet --eval '
+            try {
+              rs.initiate({
+                _id: "rs0",
+                members: [
+                  { _id: 0, host: "127.0.0.1:27017" }
+                ]
+              });
+            } catch (error) {
+              if (!String(error).includes("already initialized")) {
+                throw error;
+              }
+            }
+          '
+
+      - name: Wait for MongoDB Primary
+        run: |
+          for i in {1..30}; do
+            if mongosh "mongodb://127.0.0.1:27017/admin?replicaSet=rs0" \
+              --quiet --eval 'quit(db.hello().isWritablePrimary ? 0 : 1)'; then
+              echo "MongoDB Replica Set is PRIMARY"
+              exit 0
+            fi
+            echo "Waiting for MongoDB Replica Set..."
+            sleep 2
+          done
+
+          echo "MongoDB did not become PRIMARY"
+          exit 1
+
+      - name: Run Unit Tests
+        run: npm test
+
+      - name: Run Phase 12 Integration Test
+        env:
+          MONGODB_TEST_URI: mongodb://127.0.0.1:27017/iqdws_phase12_test?replicaSet=rs0
+        run: node --test tests/integration/phase12-sync-resolve.test.js
