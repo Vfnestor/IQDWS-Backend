@@ -3,6 +3,7 @@ const express = require('express');
 const controller = require('../controllers/admin.controller');
 const dashboardController = require('../controllers/dashboard.controller');
 const usersController = require('../controllers/admin-users.controller');
+const syncService = require('../modules/sync/sync.service');
 const { authenticate, requirePasswordChange } = require('../middlewares/authorize');
 const router = express.Router();
 router.use(authenticate, requirePasswordChange, (req, res, next) => {
@@ -23,4 +24,11 @@ router.put('/users/:userId/modules', usersController.updateModules);
 router.put('/users/:userId/role', usersController.replaceRole);
 router.post('/kpis', dashboardController.createDefinition);
 router.post('/kpis/observations', dashboardController.recordObservation);
+router.get('/sync-operations', async (req, res, next) => {
+  try { return res.json({ items: await syncService.list(req.query) }); } catch (error) { return next(error); }
+});
+router.post('/sync-operations/:operationId/resolve', async (req, res, next) => {
+  try { return res.json(await syncService.resolve(req.params.operationId, req.body || {}, req.auth.user, req)); }
+  catch (error) { return next(error); }
+});
 module.exports = router;

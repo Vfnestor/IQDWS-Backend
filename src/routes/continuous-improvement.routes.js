@@ -1,10 +1,11 @@
 'use strict';
 const express = require('express');
+const { idempotency } = require('../middlewares/idempotency');
 const controller = require('../controllers/continuous-improvement.controller');
 const { authenticate, requirePasswordChange } = require('../middlewares/authorize');
 const router = express.Router();
 router.use(authenticate, requirePasswordChange);
-router.post('/', controller.create);
+router.post('/', idempotency, controller.create);
 router.get('/', controller.list);
 router.post('/:id/review', controller.review);
 router.post('/:id/start', controller.start);

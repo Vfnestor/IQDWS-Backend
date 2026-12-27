@@ -1,12 +1,13 @@
 'use strict';
 const express = require('express');
+const { idempotency } = require('../middlewares/idempotency');
 const c = require('../controllers/warranty.controller');
 const { authenticate, requirePasswordChange } = require('../middlewares/authorize');
 const r = express.Router();
 r.use(authenticate, requirePasswordChange);
 r.get('/', c.list);
 r.get('/reports/summary', c.report);
-r.post('/', c.create);
+r.post('/', idempotency, c.create);
 r.post('/:claimId/triage', c.triage);
 r.post('/:claimId/repair-authorization', c.authorizeRepair);
 r.post('/:claimId/repair-completion', c.completeRepair);
