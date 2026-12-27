@@ -27,7 +27,8 @@ test('sync resolution against a MongoDB replica set', { skip: uri ? false : 'MON
   await t.test('audit validation failure rolls the status change back', async () => {
     const row = await createUnknown();
     // An invalid actor id makes the real AdminAudit insert fail after the update.
-    await assert.rejects(service.resolve(String(row._id), input, { _id: 'not-an-object-id' }), { name: 'ValidationError' });
+    await assert.rejects(service.resolve(String(row._id), input, { _id: 'not-an-object-id' }),
+      error => error.name === 'ValidationError' && error.status !== 503);
     const stored = await Operation.findById(row._id).lean();
     assert.equal(stored.status, 'unknown');
     assert.equal(stored.resolution, null);
@@ -40,6 +41,15 @@ test('sync resolution against a MongoDB replica set', { skip: uri ? false : 'MON
     await service.resolve(String(row._id), input, actor);
     assert.equal((await Operation.findById(row._id).lean()).status, 'succeeded');
     await assert.rejects(service.resolve(String(row._id), input, actor), { code: 'SYNC_NOT_RESOLVABLE', status: 409 });
+    assert.equal(await Audit.countDocuments({ resourceId: String(row._id) }), 1);
+  });
+
+  await t.test('concurrent resolutions produce one winner and one audit record', async () => {
+    const row = await createUnknown();
+    const attempt = () => service.resolve(String(row._id), input, { _id: new mongoose.Types.ObjectId() });
+    const results = await Promise.allSettled([attempt(), attempt()]);
+    assert.equal(results.filter(result => result.status === 'fulfilled').length, 1);
+    assert.equal(results.find(result => result.status === 'rejected').reason.code, 'SYNC_NOT_RESOLVABLE');
     assert.equal(await Audit.countDocuments({ resourceId: String(row._id) }), 1);
   });
 });
