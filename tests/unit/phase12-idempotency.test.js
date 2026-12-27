@@ -77,3 +77,70 @@ test('status lookup is per user and resolution validates input', async () => {
   await assert.rejects(service.resolve('a'.repeat(24), { decision: 'maybe', note: 'checked' }, { _id: 'x' }), /SYNC_RESOLUTION_INVALID/);
   assert.deepEqual(summarize(null), {});
 });
+
+// Unit simulation of session semantics: writes are staged and applied only on commit.
+// Real MongoDB rollback is covered by tests/integration/phase12-sync-resolve.test.js.
+function transactionFixture({ auditError = null, startError = null, transactionError = null } = {}) {
+  const state = { row: { _id: 'a'.repeat(24), status: 'unknown' }, audits: [], sessions: [], used: [], ended: 0 };
+  const db = { async startSession() {
+    if (startError) throw startError;
+    const session = { staged: [], async withTransaction(work) {
+      if (transactionError) throw transactionError;
+      this.staged = [];
+      await work();
+      this.staged.forEach(commit => commit());
+    }, async endSession() { state.ended += 1; } };
+    state.sessions.push(session);
+    return session;
+  } };
+  const Model = { db, async findOneAndUpdate(_query, update, options) {
+    state.used.push(options.session);
+    if (state.row.status !== 'unknown') return null;
+    options.session.staged.push(() => Object.assign(state.row, update.$set));
+    return { ...state.row, ...update.$set };
+  } };
+  const Audit = { async create(documents, options) {
+    assert.ok(Array.isArray(documents));
+    state.used.push(options.session);
+    if (auditError) throw auditError;
+    options.session.staged.push(() => state.audits.push(...documents));
+  } };
+  return { state, service: createSyncService({ Model, Audit }) };
+}
+const resolveInput = { decision: 'applied', note: 'checked record' };
+const resolveNow = service => service.resolve('a'.repeat(24), resolveInput, { _id: 'b'.repeat(24) });
+
+test('resolve commits state and audit together in one shared session', async () => {
+  const { state, service } = transactionFixture();
+  assert.deepEqual(await resolveNow(service), { id: 'a'.repeat(24), status: 'succeeded' });
+  assert.equal(state.row.status, 'succeeded');
+  assert.equal(state.audits.length, 1);
+  assert.equal(state.sessions.length, 1);
+  assert.equal(state.used.length, 2);
+  assert.ok(state.used.every(session => session === state.sessions[0]));
+  assert.equal(state.ended, 1);
+});
+test('audit failure aborts the transaction and leaves the operation unresolved', async () => {
+  const { state, service } = transactionFixture({ auditError: Error('audit failed') });
+  await assert.rejects(resolveNow(service), /audit failed/);
+  assert.equal(state.row.status, 'unknown');
+  assert.equal(state.audits.length, 0);
+  assert.equal(state.ended, 1);
+});
+test('an already resolved operation is rejected with 409 and not audited again', async () => {
+  const { state, service } = transactionFixture();
+  await resolveNow(service);
+  await assert.rejects(resolveNow(service), { code: 'SYNC_NOT_RESOLVABLE', status: 409 });
+  assert.equal(state.audits.length, 1);
+  assert.equal(state.ended, 2);
+});
+test('missing transaction support returns 503 without any write', async () => {
+  const unsupported = Error('Transaction numbers are only allowed on a replica set member or mongos');
+  const first = transactionFixture({ transactionError: unsupported });
+  await assert.rejects(resolveNow(first.service), { code: 'SYNC_TRANSACTIONS_UNAVAILABLE', status: 503 });
+  assert.equal(first.state.used.length, 0);
+  assert.equal(first.state.ended, 1);
+  const second = transactionFixture({ startError: Error('Current topology does not support sessions') });
+  await assert.rejects(resolveNow(second.service), { code: 'SYNC_TRANSACTIONS_UNAVAILABLE', status: 503 });
+  assert.equal(second.state.used.length, 0);
+});
