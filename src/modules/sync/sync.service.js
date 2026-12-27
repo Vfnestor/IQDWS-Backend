@@ -3,8 +3,19 @@ const { STALE_MS } = require('../../middlewares/idempotency');
 
 function fail(code, status = 400) { return Object.assign(new Error(code), { code, status }); }
 
-// Only errors that mean "this deployment cannot run transactions"; anything else is rethrown unchanged.
-const NO_TRANSACTIONS = /Transaction numbers are only allowed on a replica set|does not support (sessions|transactions|retryable writes)|Transactions are not supported/i;
+const NO_TRANSACTION_CODES = new Set([20, 303]);
+const NO_TRANSACTION_NAMES = new Set(['IllegalOperation', 'CommandNotSupported']);
+const NO_TRANSACTION_MESSAGES = /Transaction numbers are only allowed on a replica set member or mongos|Transactions are not supported|Current topology does not support sessions|does not support (sessions|transactions|retryable writes)/i;
+
+// Drivers may wrap the server error, so the known wrapper fields are inspected too.
+function isTransactionUnsupported(error, seen = new Set()) {
+  if (!error || typeof error !== 'object' || seen.has(error) || error.name === 'ValidationError') return false;
+  seen.add(error);
+  if (NO_TRANSACTION_CODES.has(error.code) || NO_TRANSACTION_NAMES.has(error.codeName) ||
+    NO_TRANSACTION_MESSAGES.test(String(error.message || ''))) return true;
+  return [error.cause, error.originalError, error.errorResponse, error.reason]
+    .some(nested => isTransactionUnsupported(nested, seen));
+}
 
 function createSyncService({ Model, Audit, now = () => new Date() } = {}) {
   const model = () => Model || require('./sync-operation.model');
@@ -74,10 +85,13 @@ function createSyncService({ Model, Audit, now = () => new Date() } = {}) {
         result = { id, status: row.status };
       });
     } catch (error) {
-      if (NO_TRANSACTIONS.test(String(error?.message))) throw fail('SYNC_TRANSACTIONS_UNAVAILABLE', 503);
+      if (isTransactionUnsupported(error)) {
+        throw Object.assign(fail('SYNC_TRANSACTIONS_UNAVAILABLE', 503), { cause: error });
+      }
       throw error;
     } finally {
-      if (session) await session.endSession();
+      // A cleanup failure must not turn a committed resolution into a reported error.
+      if (session) await session.endSession().catch(error => console.error('Sync session cleanup error:', error.name));
     }
     return result;
   }
