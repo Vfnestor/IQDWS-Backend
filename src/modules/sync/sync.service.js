@@ -3,6 +3,9 @@ const { STALE_MS } = require('../../middlewares/idempotency');
 
 function fail(code, status = 400) { return Object.assign(new Error(code), { code, status }); }
 
+// Only errors that mean "this deployment cannot run transactions"; anything else is rethrown unchanged.
+const NO_TRANSACTIONS = /Transaction numbers are only allowed on a replica set|does not support (sessions|transactions|retryable writes)|Transactions are not supported/i;
+
 function createSyncService({ Model, Audit, now = () => new Date() } = {}) {
   const model = () => Model || require('./sync-operation.model');
   const audit = () => Audit || require('../administration/admin-audit.model');
@@ -45,22 +48,38 @@ function createSyncService({ Model, Audit, now = () => new Date() } = {}) {
       throw fail('SYNC_RESOLUTION_INVALID');
     }
     const applied = input.decision === 'applied';
-    const row = await model().findOneAndUpdate(
-      { _id: id, $or: [{ status: 'unknown' }, { status: 'processing', startedAt: { $lt: staleBefore() } }] },
-      { $set: {
-        status: applied ? 'succeeded' : 'failed', responseStatus: applied ? 200 : 409,
-        responseBody: applied ? { resolved: {} } : null,
-        errorCode: applied ? null : 'RESOLVED_NOT_APPLIED', completedAt: now(),
-        resolution: { by: String(actor._id), at: now(), decision: input.decision, note }
-      } },
-      { new: true }
-    );
-    if (!row) throw fail('SYNC_NOT_RESOLVABLE', 409);
-    await audit().create({
-      actorId: actor._id, action: 'sync_operation.resolved', resource: 'sync_operation', resourceId: id,
-      after: { decision: input.decision, note }, ipAddress: request.ip || ''
-    });
-    return { id, status: row.status };
+    const Operation = model();
+    const AuditModel = audit();
+    let session;
+    let result;
+    try {
+      session = await Operation.db.startSession();
+      // The driver may run this callback again after a transient error; it must stay repeatable.
+      await session.withTransaction(async () => {
+        const row = await Operation.findOneAndUpdate(
+          { _id: id, $or: [{ status: 'unknown' }, { status: 'processing', startedAt: { $lt: staleBefore() } }] },
+          { $set: {
+            status: applied ? 'succeeded' : 'failed', responseStatus: applied ? 200 : 409,
+            responseBody: applied ? { resolved: {} } : null,
+            errorCode: applied ? null : 'RESOLVED_NOT_APPLIED', completedAt: now(),
+            resolution: { by: String(actor._id), at: now(), decision: input.decision, note }
+          } },
+          { new: true, session }
+        );
+        if (!row) throw fail('SYNC_NOT_RESOLVABLE', 409);
+        await AuditModel.create([{
+          actorId: actor._id, action: 'sync_operation.resolved', resource: 'sync_operation', resourceId: id,
+          after: { decision: input.decision, note }, ipAddress: request.ip || ''
+        }], { session });
+        result = { id, status: row.status };
+      });
+    } catch (error) {
+      if (NO_TRANSACTIONS.test(String(error?.message))) throw fail('SYNC_TRANSACTIONS_UNAVAILABLE', 503);
+      throw error;
+    } finally {
+      if (session) await session.endSession();
+    }
+    return result;
   }
 
   return { status, list, resolve };
