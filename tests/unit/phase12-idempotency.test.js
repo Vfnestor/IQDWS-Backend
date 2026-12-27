@@ -144,3 +144,37 @@ test('missing transaction support returns 503 without any write', async () => {
   await assert.rejects(resolveNow(second.service), { code: 'SYNC_TRANSACTIONS_UNAVAILABLE', status: 503 });
   assert.equal(second.state.used.length, 0);
 });
+
+test('every known unsupported-transaction shape maps to 503, including nested ones', async () => {
+  const shapes = [
+    { code: 20 }, { code: 303 }, { codeName: 'IllegalOperation' }, { codeName: 'CommandNotSupported' },
+    { message: 'Transaction numbers are only allowed on a replica set member or mongos' },
+    { message: 'Transactions are not supported' },
+    { message: 'Current topology does not support sessions' },
+    { cause: { code: 20 } }, { originalError: { codeName: 'CommandNotSupported' } },
+    { errorResponse: { code: 303 } }, { cause: { originalError: { message: 'Transactions are not supported' } } }
+  ];
+  for (const shape of shapes) {
+    const { state, service } = transactionFixture({ transactionError: Object.assign(new Error('wrapper'), shape) });
+    await assert.rejects(resolveNow(service), { code: 'SYNC_TRANSACTIONS_UNAVAILABLE', status: 503 }, JSON.stringify(shape));
+    assert.equal(state.used.length, 0);
+    assert.equal(state.ended, 1);
+  }
+});
+test('audit validation and unknown errors are never reported as 503', async () => {
+  const cyclic = Object.assign(new Error('cyclic'), { code: 11000 });
+  cyclic.cause = cyclic;
+  const errors = [
+    Object.assign(new Error('AdminAudit validation failed'), { name: 'ValidationError' }),
+    Object.assign(new Error('write conflict'), { code: 112, codeName: 'WriteConflict' }),
+    new Error('connection reset'),
+    cyclic
+  ];
+  for (const original of errors) {
+    const { state, service } = transactionFixture({ auditError: original });
+    await assert.rejects(resolveNow(service), error => error === original);
+    assert.equal(state.row.status, 'unknown');
+    assert.equal(state.audits.length, 0);
+    assert.equal(state.ended, 1);
+  }
+});
